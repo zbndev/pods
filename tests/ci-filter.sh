@@ -30,7 +30,8 @@ run_line='        run: |'
 script_indent='          '
 missing_commit=0000000000000000000000000000000000000001
 output_names=(rust pw_ffi pw_sanitize plugin packaging licenses slow home_manager)
-expected_apt_updates=5
+expected_apt_installs=5
+apt_helper=$root/packaging/ci/apt-install.sh
 
 fail() {
     printf 'ci-filter test: %s\n' "$*" >&2
@@ -93,8 +94,9 @@ expect_output() {
 }
 
 cd -- "$fixture"
-printf '%s\n' 'Testing strict apt-get update calls in ci.yml'
-check_strict_apt_updates "$workflow" "$expected_apt_updates"
+printf '%s\n' 'Testing apt-install helper calls in ci.yml'
+check_workflow_apt_helper "$workflow" "$expected_apt_installs"
+check_strict_apt_updates "$apt_helper" 1
 filter_script > filter.sh || fail "could not read the filter step from $workflow"
 grep -Fq 'git -c core.quotepath=false diff' filter.sh || fail "could not read the filter step from $workflow"
 ! grep -Eq '(^|\|)tests/\*\.js(\||\))' filter.sh || fail 'filter must not keep the shadowed tests/*.js pattern'
@@ -174,10 +176,26 @@ run_filter pull_request "$base" "$head"
 expect_output packaging=true
 expect_output rust=false
 
+printf '%s\n' 'Testing a change to a sourced packaging test part'
+head=$(commit_change packaging-part tests/packaging/10-archive-and-licenses.sh)
+run_filter pull_request "$base" "$head"
+[[ $status -eq 0 ]] || { cat step.log >&2; fail 'the step failed for tests/packaging/10-archive-and-licenses.sh'; }
+expect_output packaging=true
+expect_output rust=false
+
 printf '%s\n' 'Testing a change to the Omarchy recipe or its check script'
 for path in packaging/omarchy/pods/PKGBUILD packaging/omarchy/pods/.omarchy/package.json packaging/omarchy/pods/package-user-setup \
     packaging/omarchy/pods/test.sh packaging/ci/omarchy-recipe-check.sh; do
     head=$(commit_change "recipe-${path//\//-}" "$path")
+    run_filter pull_request "$base" "$head"
+    [[ $status -eq 0 ]] || { cat step.log >&2; fail "the step failed for $path"; }
+    expect_output packaging=true
+    expect_output rust=false
+done
+
+printf '%s\n' 'Testing a change to the apt install helper or its test'
+for path in packaging/ci/apt-install.sh tests/apt-install.sh; do
+    head=$(commit_change "apt-install-${path//[\/.]/-}" "$path")
     run_filter pull_request "$base" "$head"
     [[ $status -eq 0 ]] || { cat step.log >&2; fail "the step failed for $path"; }
     expect_output packaging=true

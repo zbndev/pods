@@ -467,11 +467,11 @@ if ((${#legacy_units[@]})); then
     rm -f -- "${legacy_units[@]}"
     units daemon-reload
 fi
-if link_is "$bin_dir/librepods-ctl" librepods; then
-    rm -f -- "$bin_dir/librepods-ctl"
-fi
 # A local bin folder linked out of the home is not the home's, so nothing in it is removed.
 legacy_bin=$(realpath -m -- "$bin_dir")
+if [[ $legacy_bin == "$home_real"/?* ]] && link_is "$bin_dir/librepods-ctl" librepods; then
+    rm -f -- "$bin_dir/librepods-ctl"
+fi
 if ((legacy_binary)) && [[ $legacy_bin == "$home_real"/?* && -f $legacy_bin/librepods && ! -L $legacy_bin/librepods ]]; then
     rm -f -- "$legacy_bin/librepods"
 fi

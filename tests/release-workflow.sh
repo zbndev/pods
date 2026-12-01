@@ -32,7 +32,8 @@ step_prefix='      - '
 step_indent='        '
 run_line='        run: |'
 script_indent='          '
-expected_apt_updates=3
+expected_apt_installs=3
+apt_helper=$root/packaging/ci/apt-install.sh
 
 fail() {
     printf 'release-workflow test: %s\n' "$*" >&2
@@ -126,8 +127,9 @@ cd -- "$fixture"
 printf '%s\n' 'Testing release.yml publish guards and step ordering'
 check_publish_structure
 
-printf '%s\n' 'Testing strict apt-get update calls in release.yml'
-check_strict_apt_updates "$workflow" "$expected_apt_updates"
+printf '%s\n' 'Testing apt-install helper calls in release.yml'
+check_workflow_apt_helper "$workflow" "$expected_apt_installs"
+check_strict_apt_updates "$apt_helper" 1
 
 ancestry_script > ancestry.sh || fail "could not read the main-ancestry step from $workflow"
 grep -Fq 'git merge-base --is-ancestor' ancestry.sh || fail "main-ancestry step does not run git merge-base --is-ancestor"

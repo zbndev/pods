@@ -47,7 +47,7 @@ pub(super) async fn follow(
     path: PathBuf,
     mut written: Option<CaseMemory>,
 ) {
-    let mut failures = Failures::new(format!("case: {} is written again", path.display()));
+    let mut failures = Failures::new(format!("case: {} is saved again", path.display()));
     loop {
         let open = if failures.failing() {
             // The owed memory waits out the pause, unless a newer one or the stop comes first.

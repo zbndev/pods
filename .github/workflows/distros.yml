@@ -6,6 +6,7 @@ on:
       - packaging/**
       - setup
       - tests/packaging.sh
+      - tests/packaging/**
       - manifest.json
       - "*.qml"
       - "*.js"

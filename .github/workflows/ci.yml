@@ -69,7 +69,7 @@ jobs:
                 plugin=true ;;
             esac
             case "$path" in
-              packaging/*|setup|tests/packaging.sh|tests/setup-user.sh|tests/verify-release.sh|tests/ci-filter.sh|tests/distros-script.sh|tests/release-workflow.sh|tests/strict-apt-updates.sh|tests/omarchy-recipe-check.sh|tests/home-manager.sh|manifest.json|*.qml|*.js|preview.png|crates/daemon/Cargo.toml|.github/workflows/ci.yml|.github/workflows/distros.yml|.github/workflows/release.yml)
+              packaging/*|setup|tests/packaging.sh|tests/packaging/*|tests/setup-user.sh|tests/verify-release.sh|tests/ci-filter.sh|tests/distros-script.sh|tests/release-workflow.sh|tests/strict-apt-updates.sh|tests/omarchy-recipe-check.sh|tests/apt-install.sh|tests/home-manager.sh|manifest.json|*.qml|*.js|preview.png|crates/daemon/Cargo.toml|.github/workflows/ci.yml|.github/workflows/distros.yml|.github/workflows/release.yml)
                 packaging=true ;;
             esac
             case "$path" in
@@ -136,17 +136,17 @@ jobs:
           python3 -m json.tool manifest.json > /dev/null
       - if: needs.changes.outputs.packaging == 'true'
         run: |
-          sudo apt-get -o APT::Update::Error-Mode=any update && sudo apt-get install --yes --no-install-recommends shellcheck zstd
+          packaging/ci/apt-install.sh shellcheck zstd minisign
           # The lint findings are those of this ShellCheck release: a later Ubuntu revision of 0.9.0 passes, another version stops here.
           dpkg-query --show --showformat='${Version}\n' shellcheck | grep --quiet '^0\.9\.0-'
-          for script in packaging/*.sh packaging/package/setup-user packaging/omarchy/pods/package-user-setup packaging/omarchy/pods/test.sh packaging/ci/omarchy-recipe-check.sh setup tests/packaging.sh tests/setup-user.sh tests/ci-filter.sh tests/distros-script.sh tests/release-workflow.sh tests/strict-apt-updates.sh tests/omarchy-recipe-check.sh tests/home-manager.sh; do
+          for script in packaging/*.sh packaging/package/setup-user packaging/omarchy/pods/package-user-setup packaging/omarchy/pods/test.sh packaging/ci/omarchy-recipe-check.sh packaging/ci/apt-install.sh setup tests/packaging.sh tests/packaging/*.sh tests/setup-user.sh tests/ci-filter.sh tests/distros-script.sh tests/release-workflow.sh tests/strict-apt-updates.sh tests/omarchy-recipe-check.sh tests/apt-install.sh tests/home-manager.sh; do
             if [ "$script" = packaging/web-install.sh ]; then
               sh -n "$script"
             else
               bash -n "$script"
             fi
           done
-          shellcheck -x packaging/*.sh packaging/package/setup-user packaging/omarchy/pods/package-user-setup packaging/omarchy/pods/test.sh packaging/ci/omarchy-recipe-check.sh setup tests/packaging.sh tests/setup-user.sh tests/ci-filter.sh tests/distros-script.sh tests/release-workflow.sh tests/strict-apt-updates.sh tests/omarchy-recipe-check.sh tests/home-manager.sh
+          shellcheck -x -a packaging/*.sh packaging/package/setup-user packaging/omarchy/pods/package-user-setup packaging/omarchy/pods/test.sh packaging/ci/omarchy-recipe-check.sh packaging/ci/apt-install.sh setup tests/packaging.sh tests/setup-user.sh tests/ci-filter.sh tests/distros-script.sh tests/release-workflow.sh tests/strict-apt-updates.sh tests/omarchy-recipe-check.sh tests/apt-install.sh tests/home-manager.sh
           tests/packaging.sh
           tests/setup-user.sh
           packaging/omarchy/pods/test.sh
@@ -155,10 +155,10 @@ jobs:
           tests/distros-script.sh
           tests/release-workflow.sh
           tests/omarchy-recipe-check.sh
-      # The packaging step above refreshed the package lists and installed ShellCheck.
+          tests/apt-install.sh
+      # The packaging step above installed ShellCheck and minisign.
       - if: needs.changes.outputs.packaging == 'true'
         run: |
-          sudo apt-get install --yes --no-install-recommends minisign
           bash -n tests/verify-release.sh
           shellcheck -x tests/verify-release.sh
           tests/verify-release.sh
@@ -198,7 +198,7 @@ jobs:
         with:
           tool: cargo-nextest
       # FFmpeg is the oracle of the decoder probe tests, which pass unrun where it is missing.
-      - run: sudo apt-get -o APT::Update::Error-Mode=any update && sudo apt-get install --yes --no-install-recommends pipewire pipewire-bin ffmpeg
+      - run: packaging/ci/apt-install.sh pipewire pipewire-bin ffmpeg
       - run: pipewire --version
       - run: ffmpeg -hide_banner -version && ffprobe -hide_banner -version
       # No development files here, so this build is the proof that pods-pw links the library by its soname alone.
@@ -246,7 +246,7 @@ jobs:
         with:
           tool: cargo-nextest
       # FFmpeg is the oracle of the ignored Opus baseline test, which passes unrun where it is missing.
-      - run: sudo apt-get -o APT::Update::Error-Mode=any update && sudo apt-get install --yes --no-install-recommends pipewire pipewire-bin ffmpeg
+      - run: packaging/ci/apt-install.sh pipewire pipewire-bin ffmpeg
       - run: pipewire --version
       - run: ffmpeg -hide_banner -version && ffprobe -hide_banner -version
       - run: cargo nextest run -p pods -p xtask --locked --run-ignored only
@@ -273,7 +273,7 @@ jobs:
           version=$(bindgen --version)
           printf '%s\n' "$version"
           [[ "$version" == 'bindgen 0.73.2' ]]
-      - run: sudo apt-get -o APT::Update::Error-Mode=any update && sudo apt-get install --yes --no-install-recommends libpipewire-0.3-dev libclang-18-dev
+      - run: packaging/ci/apt-install.sh libpipewire-0.3-dev libclang-18-dev
       # The committed file is what the 1.0.5 headers give: a later Ubuntu revision of 1.0.5 passes, another version stops here.
       - run: dpkg-query --show --showformat='${Version}\n' libpipewire-0.3-dev | grep --quiet '^1\.0\.5-'
       - run: cargo xtask pw-ffi
@@ -298,7 +298,7 @@ jobs:
       - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
         with:
           tool: cargo-nextest
-      - run: sudo apt-get -o APT::Update::Error-Mode=any update && sudo apt-get install --yes --no-install-recommends pipewire pipewire-bin
+      - run: packaging/ci/apt-install.sh pipewire pipewire-bin
       - run: rustup toolchain install nightly-2026-11-20 --profile minimal
       - run: cargo +nightly-2026-11-20 nextest run -p pods-pw --locked --target x86_64-unknown-linux-gnu
 

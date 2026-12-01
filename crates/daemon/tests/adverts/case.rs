@@ -324,3 +324,56 @@ fn the_same_linked_case_leaves_a_young_record_as_it_was() {
     let (kept, saved) = link_renewal(YOUNG_AGE_SECS);
     assert_eq!(saved, kept);
 }
+
+#[test]
+fn a_recovered_case_removal_logs_saved_again() {
+    const NIBBLE_90_PERCENT: u8 = 90;
+    let mut rig = keyed();
+    let device = rig.add_pods(Profile::default());
+    rig.session().store_sample_keys(Some(device.address));
+    let kept = CaseMemory {
+        device: device.address,
+        charge: EXACT_83,
+        seen: unix_now(),
+    };
+    seed(&rig, &kept);
+    rig.start();
+    wait_intake(&rig, "listening");
+    let case_file = rig.session().case_file();
+    // A directory at case.json makes remove_file fail with EISDIR for any user, root included.
+    fs::remove_file(&case_file).unwrap();
+    fs::create_dir(&case_file).unwrap();
+    let topped_up = ours(nibble_header(NIBBLE_90), NO_CASE_PAYLOAD);
+    let _advertiser = rig.bluez().advertise(&topped_up.address, &topped_up.data);
+    rig.wait_status("the nibble over the kept 83", |status| {
+        status["case"]["level"] == NIBBLE_90_PERCENT
+    });
+    let cannot_remove = format!("case: cannot remove {}:", case_file.display());
+    wait_for("the failed case removal in the log", || {
+        rig.daemon()
+            .log()
+            .lines()
+            .any(|line| line.starts_with(&cannot_remove))
+            .then_some(())
+    });
+    let lines_before_removal = rig.daemon().log().split_inclusive('\n').count();
+    fs::remove_dir(&case_file).unwrap();
+    let recovery_prefix = format!("case: {} ", case_file.display());
+    let recovered = wait_for("the case recovery line in the log", || {
+        rig.daemon()
+            .log()
+            .split_inclusive('\n')
+            .skip(lines_before_removal)
+            .find_map(|line| {
+                line.strip_suffix('\n')
+                    .filter(|text| text.starts_with(&recovery_prefix))
+            })
+            .map(str::to_owned)
+    });
+    assert_eq!(
+        recovered,
+        format!("case: {} is saved again", case_file.display())
+    );
+    assert!(!case_file.exists(), "the recovered save wrote case.json");
+    rig.finish();
+}

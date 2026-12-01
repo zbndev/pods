@@ -35,20 +35,24 @@ registry_digest() {
     printf '%s\n' "${digest%% *}"
 }
 
-case ${1:-} in
-    --check)
-        [[ -f $output ]] || fail "missing $output"
-        [[ -f $lock ]] || fail "missing $lock"
-        recorded=$(sed -n "${digest_line}p" "$output")
-        digest=$(registry_digest)
-        [[ $recorded == "Cargo.lock registry digest: $digest" ]] ||
-            fail "$output is stale for $lock; run packaging/third-party-licenses.sh"
-        exit 0
-        ;;
-    --verify) verify=1 ;;
-    '') ;;
-    *) fail 'usage: third-party-licenses.sh [--check | --verify]' ;;
-esac
+if (($# > 1)); then
+    fail "unexpected argument: $2; usage: third-party-licenses.sh [--check | --verify]"
+fi
+if (($# == 1)); then
+    case $1 in
+        --check)
+            [[ -f $output ]] || fail "missing $output"
+            [[ -f $lock ]] || fail "missing $lock"
+            recorded=$(sed -n "${digest_line}p" "$output")
+            digest=$(registry_digest)
+            [[ $recorded == "Cargo.lock registry digest: $digest" ]] ||
+                fail "$output is stale for $lock; run packaging/third-party-licenses.sh"
+            exit 0
+            ;;
+        --verify) verify=1 ;;
+        *) fail "unexpected argument: $1; usage: third-party-licenses.sh [--check | --verify]" ;;
+    esac
+fi
 
 linked_crates() {
     local target
