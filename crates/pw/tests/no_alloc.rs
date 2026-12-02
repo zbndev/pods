@@ -17,6 +17,8 @@ mod tests {
 
     use crate::support::{NAME, isolate, spec};
 
+    const KEEPALIVE: &str = "pods_a2dp_keepalive";
+
     /// How long the recorder records before the count is read.
     const STREAMED: Duration = Duration::from_secs(2);
     /// Recorded after the allocation made on purpose, so the callback that makes it has run.
@@ -77,7 +79,7 @@ mod tests {
         isolate(dir.path());
         let server = Server::start(dir.path());
         let socket = server.socket();
-        let _source = Source::open(&spec(&socket), Box::new(Silence), Box::new(|_| {})).unwrap();
+        let mut source = Source::open(&spec(&socket), Box::new(Silence), Box::new(|_| {})).unwrap();
         let recorder = Recorder::superwhisper(&server, NAME, &dir.path().join("capture.wav"));
         server.link(NAME, recorder.node());
         recorder.wait_frames(frames(STREAMED, recorder.rate()), WITHIN);
@@ -88,9 +90,27 @@ mod tests {
             0,
             "allocations on the callback's thread across {callbacks} callbacks"
         );
+        let sink = Recorder::program(&server, KEEPALIVE, &dir.path().join("keepalive.wav"));
+        let node = server.wait_node(sink.node(), WITHIN);
+        let serial = node["info"]["props"]["object.serial"].as_u64().unwrap();
+        source
+            .set_keepalive(Some(u32::try_from(serial).unwrap()))
+            .unwrap();
+        server.link(KEEPALIVE, sink.node());
+        sink.wait_frames(frames(STREAMED, sink.rate()), WITHIN);
+        assert_eq!(
+            ALLOCATIONS.load(Ordering::Relaxed),
+            0,
+            "allocations while the keepalive streams"
+        );
+
         // A zero proves nothing unless the count sees that thread: one allocation made there on purpose is counted.
         ALLOCATE_ONCE.store(true, Ordering::Relaxed);
-        recorder.wait_frames(frames(STREAMED + AFTER, recorder.rate()), WITHIN);
+        let already = usize::try_from(recorder.frames_on_disk()).unwrap();
+        recorder.wait_frames(
+            already.saturating_add(frames(AFTER, recorder.rate())),
+            WITHIN,
+        );
         assert_eq!(ALLOCATIONS.load(Ordering::Relaxed), 1);
     }
 }

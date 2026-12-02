@@ -45,6 +45,7 @@ pub(in crate::daemon) fn unread_outlets() -> Outlets {
     let (case, _unkept) = watch::channel(None);
     let (mic, _unread) = watch::channel(crate::daemon::mic::Request::CLOSE);
     Outlets {
+        keepalive: watch::channel(None).0,
         notices,
         prefs,
         audio,

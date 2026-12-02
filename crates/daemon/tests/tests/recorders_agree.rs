@@ -17,8 +17,6 @@ const WORD: usize = 960;
 /// The silence between the words, so the last starts at 10,020, half a window into one of the capture's windows.
 const BETWEEN: usize = 8_060;
 const TAIL: usize = 1_600;
-/// Half an analysis window, so the witness's grid falls half a window off the capture's.
-const HALF_WINDOW: usize = 20;
 /// One 20 ms graph cycle at 16 kHz.
 const CYCLE: usize = 320;
 /// Far over the mark floor, which is about 1,300 at the fake's level.
@@ -66,9 +64,15 @@ fn heard() -> Vec<i16> {
     words(BETWEEN)
 }
 
+fn half_window_frames() -> usize {
+    frames(WINDOW) / 2
+}
+
 /// The same hearing in a witness that began half a window before the capture.
 fn witnessed(heard: &[i16]) -> Vec<i16> {
-    [&[0; HALF_WINDOW][..], heard].concat()
+    std::iter::repeat_n(0, half_window_frames())
+        .chain(heard.iter().copied())
+        .collect()
 }
 
 #[test]
@@ -107,11 +111,12 @@ fn every_stop_across_the_last_word_agrees() {
     const CUTS: std::ops::RangeInclusive<usize> = 9_980..=11_020;
     let heard = heard();
     let witnessed = witnessed(&heard);
+    let half_window = half_window_frames();
     for cut in CUTS {
         let detail = recorders_disagree(&heard[..cut], &witnessed);
         assert_eq!(detail, None, "a capture stopped at {cut}");
         // A capture that began first leaves the witness's grid the later end, so the witness may hold the mark more.
-        let early = &witnessed[..cut.saturating_add(HALF_WINDOW)];
+        let early = &witnessed[..cut.saturating_add(half_window)];
         let detail = recorders_disagree(early, &heard);
         assert_eq!(detail, None, "a capture that began first stopped at {cut}");
     }

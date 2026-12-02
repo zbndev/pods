@@ -114,6 +114,7 @@ pub(super) struct Node {
     next_id: u32,
     exiting: bool,
     card_profile: CardProfile,
+    pub(super) sink_index: Option<u32>,
     buds: Buds,
     recorders: Recorders,
     recorders_fresh: bool,
@@ -141,7 +142,9 @@ impl Node {
                     (_, false) => CardProfile::Other,
                 };
             }
+            Fact::Audio(AudioFact::Sink(sink)) => self.sink_index = sink.map(|sink| sink.index),
             Fact::Link(Signal::Lost { .. }) | Fact::Audio(AudioFact::Down) => {
+                self.sink_index = None;
                 self.card_profile = CardProfile::Unread;
             }
             Fact::Link(_)

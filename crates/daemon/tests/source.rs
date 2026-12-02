@@ -275,8 +275,13 @@ mod tests {
 
     #[test]
     fn no_property_of_the_node_holds_an_address_or_the_device_name() {
-        let (rig, _device, pipewire) = ready();
+        let (rig, device, _audio) = rig_with_audio("auto", &[MODEL_NUMBER], SinkState::Suspended);
+        let pipewire = start(&rig);
+        link_heard(&rig, &device);
         let node = wait_node(&pipewire);
+        let recorder = record(&rig, &pipewire, "privacy.wav");
+        wait_mic(&rig, "recording");
+        pipewire.wait_node("pods_a2dp_keepalive", HANG_LIMIT);
         let props = node["info"]["props"].as_object().unwrap();
         for (key, value) in props {
             let text = value.to_string().to_lowercase();
@@ -290,6 +295,7 @@ mod tests {
         for form in ADDRESS_FORMS {
             assert!(!dump.contains(form), "{dump}");
         }
+        drop(recorder.finish());
         rig.finish();
     }
 

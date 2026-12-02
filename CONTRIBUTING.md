@@ -82,9 +82,10 @@ the real Quickshell through
 makes; it needs a desktop session.
 
 Run `tests/packaging.sh` to exercise the installers and archive in a temporary
-home. It needs `zstd` and `curl`, Python 3 for a loopback HTTP server and
-`script` for a test terminal. Run `tests/setup-user.sh` to exercise the
-packaged per-user setup against stub commands, in homes it makes.
+home. Run `tests/setup-user.sh` to exercise the packaged per-user setup in
+temporary homes. Both suites need `dbus-daemon`, `busctl`, and `python3` for
+the private D-Bus tests. `tests/packaging.sh` also needs `zstd`, `curl`, and
+`script` for the archive, loopback downloads, and test terminal.
 
 A release build of the daemon must pass
 `cargo xtask release-check target/release/pods <version>`, which the release

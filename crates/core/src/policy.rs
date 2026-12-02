@@ -358,6 +358,12 @@ impl Policy {
         self.mic.recording()
     }
 
+    /// The `PipeWire` serial of the sink to hold awake during an uplink recording.
+    #[must_use]
+    pub fn mic_keepalive(&self) -> Option<u32> {
+        self.mic.keepalive_target()
+    }
+
     /// Whether incoming uplink audio can reach the tap.
     #[must_use]
     pub fn mic_accepts_uplink(&self) -> bool {

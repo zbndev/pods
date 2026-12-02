@@ -1,6 +1,7 @@
 //! The microphone uplink machine: when a START and a STOP go out, what the pods' markers move, the restore after a STOP and the exit; stepped only by facts and its own deadline.
 
 mod gate;
+mod keepalive;
 mod marker;
 mod node;
 mod tries;

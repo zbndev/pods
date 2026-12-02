@@ -10,6 +10,7 @@ publish.workspace = true
 # A dev-dependency only: never a normal dependency of any crate.
 
 [dependencies]
+mio = { version = "1.2", default-features = false, features = ["os-ext"] }
 pods-samples = { path = "../samples" }
 pods-sys.workspace = true
 rustix.workspace = true

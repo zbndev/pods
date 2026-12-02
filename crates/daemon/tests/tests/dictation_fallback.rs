@@ -26,7 +26,10 @@ fn dictation_records_uplink_after_two_unanswered_starts() {
     });
 
     fixture.device.pods.uplink().mark(MARK_FRAMES);
-    pause(PERIOD.saturating_mul(MARK_FRAMES).saturating_add(MAX_TAIL));
+    wait_for_recorded_span(
+        &recorder,
+        PERIOD.saturating_mul(MARK_FRAMES).saturating_add(MAX_TAIL),
+    );
     let samples = recorder.finish();
     fixture
         .rig
@@ -54,7 +57,10 @@ fn the_first_uplink_start_after_two_refusals_records_audio() {
     uplink(&fixture);
     assert_eq!(fixture.device.pods.doap().starts(), 2);
     fixture.device.pods.uplink().mark(MARK_FRAMES);
-    pause(PERIOD.saturating_mul(MARK_FRAMES).saturating_add(MAX_TAIL));
+    wait_for_recorded_span(
+        &recorder,
+        PERIOD.saturating_mul(MARK_FRAMES).saturating_add(MAX_TAIL),
+    );
     let samples = recorder.finish();
 
     let starts = starts(&fixture.device);

@@ -5,10 +5,10 @@ pods_dependencies() {
     local action=${1:-} manager package
     local -a packages command prefix
     case "$action" in
-        check|install) ;;
-        *) printf 'Usage: dependencies.sh install|check\n' >&2; return 2 ;;
+        check|install|list) ;;
+        *) printf 'Usage: dependencies.sh install|check|list\n' >&2; return 2 ;;
     esac
-    [[ ${PODS_SKIP_PACKAGES:-0} != 1 ]] || return 0
+    [[ $action == list || ${PODS_SKIP_PACKAGES:-0} != 1 ]] || return 0
     for manager in pacman apt-get dnf zypper; do
         command -v "$manager" >/dev/null && break
     done
@@ -35,6 +35,10 @@ pods_dependencies() {
             command=(zypper --non-interactive install)
             ;;
     esac
+    if [[ $action == list ]]; then
+        printf '%s\n' "${packages[@]}"
+        return
+    fi
     if [[ $action == check ]]; then
         case "$manager" in
             pacman) pacman -Q "${packages[@]}" ;;
@@ -66,6 +70,6 @@ pods_dependencies() {
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
-    [[ $# == 1 ]] || { printf 'Usage: dependencies.sh install|check\n' >&2; exit 2; }
+    [[ $# == 1 ]] || { printf 'Usage: dependencies.sh install|check|list\n' >&2; exit 2; }
     pods_dependencies "$@"
 fi

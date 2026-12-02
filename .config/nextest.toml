@@ -25,6 +25,7 @@ binary_id(=pods::source_arming_slow) |
 binary_id(=pods::source_audio) |
 binary_id(=pods::source_audio_slow) |
 binary_id(=pods::source_slow) |
+binary_id(=pods::uplink_keepalive) |
 binary_id(=pods-pw::no_alloc) |
 binary_id(=pods-pw::source) |
 binary_id(=pods-pwrig::rig) |

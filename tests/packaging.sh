@@ -10,12 +10,15 @@ fi
 fixture=$(mktemp -d "$fixture_parent/pods-packaging.XXXXXX")
 touch "$fixture/.pods-packaging-fixture"
 server=
+# shellcheck source=tests/packaging/bluez-bus.sh
+source "$root/tests/packaging/bluez-bus.sh"
 cleanup() {
     local result=$?
     if [[ -n $server ]]; then
         kill "$server" 2>/dev/null || true
         wait "$server" 2>/dev/null || true
     fi
+    bluez_bus_stop
     if [[ $fixture == "$fixture_parent"/pods-packaging.* && -f $fixture/.pods-packaging-fixture ]]; then
         if ((result != 0)); then
             for log in "$fixture"/{result,commands,server}.log; do
@@ -33,12 +36,15 @@ export HOME="$fixture/home"
 export XDG_CONFIG_HOME="$HOME/config" XDG_DATA_HOME="$HOME/data" XDG_STATE_HOME="$HOME/state"
 export XDG_CACHE_HOME="$HOME/cache" XDG_RUNTIME_DIR="$fixture/runtime" TMPDIR="$fixture/tmp"
 export TEST_COMMANDS="$fixture/commands.log"
+distro_check=0
 if [[ ${1:-} == --check-distro ]]; then
+    distro_check=1
     PODS_SKIP_PACKAGES=0 "$root/packaging/dependencies.sh" check
 fi
 export PODS_SKIP_PACKAGES=1
 export XDG_CURRENT_DESKTOP=GNOME
 unset PODS_SKIP_SERVICE INVOCATION_ID
+unset PODS_TEST_NO_BLUEZ PODS_TEST_MONITOR
 mkdir -p -- "$HOME" "$XDG_RUNTIME_DIR" "$TMPDIR" "$XDG_CACHE_HOME" stubs
 export PATH="$fixture/stubs:$PATH"
 app="$XDG_DATA_HOME/pods/app"
@@ -121,10 +127,7 @@ case "$2" in
     *) exit 4 ;;
 esac
 STUB
-cat > stubs/busctl <<'STUB'
-#!/bin/sh
-printf 'as 0\n'
-STUB
+cp -- "$root/tests/packaging/busctl-stub.sh" stubs/busctl
 cat > stubs/omarchy <<'STUB'
 #!/bin/sh
 printf '%s\n' "omarchy $*" >> "$TEST_COMMANDS"
@@ -167,8 +170,11 @@ STUB
     chmod 0755 -- "$path"
 }
 
-version=1.0.0
-upgrade=1.1.0
+# A child bash, not a $( ) subshell that sources common.sh, keeps shellcheck -x -a free of SC2030 and SC2031.
+version=$(bash -c 'source "$1/packaging/common.sh" && repo_version "$1"' _ "$root")
+# Sample input: 1.0.1 gives the later fixture versions 1.1.0 and 1.2.0.
+IFS=. read -r major minor _ <<< "$version"
+upgrade=$major.$((minor + 1)).0
 status='{"connected":false,"schema_version":1}'
 arch=$(uname -m)
 name="pods-linux-$arch-$version"

@@ -103,6 +103,7 @@ run_script() {
     status=0
     MANAGER=$manager UBUNTU_SOURCES=$sources_path STUB_UPDATE_FAILS=$update_fails \
         STUB_UPDATE_ERROR=$apt_error STUB_INSTALL_STATUS=$install_status \
+        DISTROS_PASSWD_FILE=$fixture/passwd \
         TEST_COMMANDS=$fixture/commands.log TEST_UPDATE_COUNT=$fixture/update-count PATH="./stubs:$PATH" \
         bash -euc "$(< container.sh)" > step.log 2>&1 || status=$?
     mapfile -t ran < commands.log
@@ -190,7 +191,17 @@ printf 'pacman%s\n' "$(printf ' %q' "$@")" >> "$TEST_COMMANDS"
 STUB
 cat > stubs/setpriv <<'STUB'
 #!/usr/bin/env bash
+if ! getent passwd 10001 >/dev/null; then
+    printf 'uid 10001 has no passwd entry at setpriv\n' >&2
+    exit 1
+fi
 printf 'setpriv%s\n' "$(printf ' %q' "$@")" >> "$TEST_COMMANDS"
+STUB
+cat > stubs/getent <<'STUB'
+#!/usr/bin/env bash
+[[ $* == 'passwd 10001' ]] || exit 1
+# Sample passwd entry: pods-ci:x:10001:10001::/tmp:/bin/bash
+grep -E '^[^:]+:[^:]*:10001:' "$DISTROS_PASSWD_FILE"
 STUB
 cat > stubs/docker <<'STUB'
 #!/usr/bin/env bash
@@ -211,10 +222,12 @@ cat > stubs/sleep <<'STUB'
 #!/usr/bin/env bash
 printf 'sleep %s\n' "$*" >> "$TEST_COMMANDS"
 STUB
-chmod 0755 -- stubs/apt-get stubs/pacman stubs/setpriv stubs/docker stubs/sleep
+chmod 0755 -- stubs/apt-get stubs/pacman stubs/setpriv stubs/getent stubs/docker stubs/sleep
 
 absent_sources=$fixture/absent.sources
 ubuntu_sources=$fixture/ubuntu.sources
+root_entry='root:x:0:0:root:/root:/bin/bash'
+printf '%s\n' "$root_entry" > passwd
 
 printf '%s\n' 'Testing a non-Ubuntu apt update that cannot fetch an index'
 run_script apt 1 0 "$absent_sources"
@@ -233,6 +246,16 @@ run_script apt 0 0 "$absent_sources"
 [[ ${#ran[@]} -eq 3 ]] || fail "the script ran ${#ran[@]} commands, not update, install and the packaging check"
 [[ ${ran[0]} == "$strict_update" && ${ran[1]} == "$install_prefix"* ]] || fail 'update and install did not run in that order'
 [[ ${ran[2]} == "$check_command" ]] || fail "the packaging check ran as '${ran[2]}'"
+mapfile -t passwd_entries < passwd
+[[ ${#passwd_entries[@]} -eq 2 && ${passwd_entries[0]} == "$root_entry" && ${passwd_entries[1]} == *:10001:10001:* ]] ||
+    fail 'the script did not append a passwd entry for uid and gid 10001'
+
+printf '%s\n' 'Testing that an existing uid 10001 passwd entry is kept'
+existing_entry='existing:x:10001:20001::/var/empty:/bin/sh'
+printf '%s\n' "$root_entry" "$existing_entry" > passwd
+run_script apt 0 0 "$absent_sources"
+[[ $status -eq 0 && ${ran[2]:-} == "$check_command" ]] || fail 'the packaging check did not run with an existing uid 10001'
+printf '%s\n' "$root_entry" "$existing_entry" | cmp -s -- - passwd || fail 'the script changed a passwd file already containing uid 10001'
 
 printf '%s\n' 'Testing an x86 Ubuntu run whose first mirror answers'
 write_ubuntu_sources "$ubuntu_sources" 'http://archive.ubuntu.com/ubuntu/' 'http://security.ubuntu.com/ubuntu/'

@@ -17,7 +17,7 @@ use pods_samples::uplink::{audio_sdu, silent_unit};
 use pods_sys::l2cap::{Channel, ChannelError, Received};
 use rustix::io::Errno;
 use tokio::runtime::Builder;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::task;
 use tokio::time::{sleep, timeout};
 
@@ -38,6 +38,7 @@ fn driver(dictation: Connector) -> (Driver, mpsc::Receiver<Input>) {
     let hub = Hub::new(link.clone(), State::default());
     let (requests, _unread) = mpsc::channel(REQUEST_QUEUE);
     let outlets = Outlets {
+        keepalive: watch::channel(None).0,
         dictation: dictation::Outlet::new(dictation),
         ..unread_outlets()
     };

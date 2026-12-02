@@ -177,9 +177,8 @@ write_path_file() {
 
 # Sample input: a shell rc file containing the exact three-line Pods block.
 remove_rc_block() {
-    local file=$1 line pending=0 removed=0 scratch
+    local file=$1 line cleaned='' pending=0 removed=0
     [[ -f $file ]] && grep -Fqx -- "$path_open" "$file" || return 0
-    scratch=$(mktemp "$XDG_RUNTIME_DIR/pods-path.XXXXXX") || return 1
     while IFS= read -r line || [[ -n $line ]]; do
         if ((pending == 2)); then
             pending=0
@@ -187,25 +186,24 @@ remove_rc_block() {
                 removed=1
                 continue
             fi
-            printf '%s\n' "$path_open" "$path_export"
+            cleaned+=$path_open$'\n'$path_export$'\n'
         elif ((pending == 1)); then
             if [[ $line == "$path_export" ]]; then
                 pending=2
                 continue
             fi
             pending=0
-            printf '%s\n' "$path_open"
+            cleaned+=$path_open$'\n'
         fi
         if [[ $line == "$path_open" ]]; then
             pending=1
         else
-            printf '%s\n' "$line"
+            cleaned+=$line$'\n'
         fi
-    done < "$file" > "$scratch"
-    if ((pending >= 1)); then printf '%s\n' "$path_open" >> "$scratch"; fi
-    if ((pending == 2)); then printf '%s\n' "$path_export" >> "$scratch"; fi
+    done < "$file"
+    if ((pending >= 1)); then cleaned+=$path_open$'\n'; fi
+    if ((pending == 2)); then cleaned+=$path_export$'\n'; fi
     if ((removed)); then
-        cat -- "$scratch" > "$file" || printf 'pods: could not update %s\n' "$file" >&2
+        printf '%s' "$cleaned" > "$file" || printf 'pods: could not update %s\n' "$file" >&2
     fi
-    rm -f -- "$scratch"
 }

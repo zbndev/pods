@@ -1,7 +1,10 @@
 //! What the pods have reported so far: when the bar can show them, and what a repeated request still waits for.
 
+use std::sync::atomic::Ordering;
+
 use pods_core::link::{Action, Phase};
-use pods_core::state::State;
+use pods_core::state::{MicCounts, MicSpan, State};
+use pods_mic::Counters;
 use pods_proto::ear::EarReport;
 use pods_proto::model::Model;
 use pods_proto::packets::REQUEST_NOTIFICATIONS;
@@ -49,4 +52,36 @@ fn missing(state: &State) -> String {
         }
     }
     missing.join(", ")
+}
+
+pub(super) fn mic_counts(counters: &Counters) -> MicCounts {
+    MicCounts {
+        underruns: counters.underruns.load(Ordering::Relaxed),
+        concealed: counters.concealed.load(Ordering::Relaxed),
+        decode_errors: counters.decode_errors.load(Ordering::Relaxed),
+        limited: counters.limited.load(Ordering::Relaxed),
+        nonfinite: counters.nonfinite.load(Ordering::Relaxed),
+    }
+}
+
+pub(super) fn mic_span(counters: &Counters) -> MicSpan {
+    MicSpan::new(
+        counters.span_sdus.load(Ordering::Relaxed),
+        counters.span_restarts.load(Ordering::Relaxed),
+        counters.span_gone_frames.load(Ordering::Relaxed),
+        counters.decoded_peak(),
+    )
+}
+
+pub(super) fn log_recorder_left(start: MicCounts, end: MicCounts, span: MicSpan) {
+    let underruns = end.underruns.wrapping_sub(start.underruns);
+    let concealed = end.concealed.wrapping_sub(start.concealed);
+    let limited = end.limited.wrapping_sub(start.limited);
+    let peak = span
+        .peak_dbfs()
+        .map_or_else(|| "silence".to_owned(), |dbfs| format!("{dbfs:.1} dBFS"));
+    log(&format!(
+        "mic: recorder left (this span: underruns {underruns}, concealed {concealed}, limited {limited}, accepted SDUs {}, run restarts {}, Gone frames {}, decoded peak {peak})",
+        span.sdus, span.restarts, span.gone_frames
+    ));
 }

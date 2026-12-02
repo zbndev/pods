@@ -316,6 +316,7 @@ fn the_monitor_wanted_at_start_reaches_the_watcher_behind_a_full_request_queue()
         };
         let (monitor, wanted) = watch::channel(());
         let outlets = Outlets {
+            keepalive: watch::channel(None).0,
             monitor,
             ..unread_outlets()
         };

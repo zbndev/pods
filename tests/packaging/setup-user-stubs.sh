@@ -115,11 +115,7 @@ if [ "$*" = 'shell putBarWidget superwhisper.pods {}' ]; then
     fi
 fi
 STUB
-cat > stubs/busctl <<'STUB'
-#!/bin/sh
-[ -z "${PODS_TEST_NO_BLUEZ:-}" ] || exit 1
-if [ -n "${PODS_TEST_MONITOR:-}" ]; then printf 'as 1 "or_patterns"\n'; else printf 'as 0\n'; fi
-STUB
+cp -- "$root/tests/packaging/busctl-stub.sh" stubs/busctl
 cat > stubs/gtk-update-icon-cache <<'STUB'
 #!/bin/sh
 printf '%s\n' "gtk-update-icon-cache $*" >> "$TEST_COMMANDS"

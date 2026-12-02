@@ -70,7 +70,7 @@ jobs:
                 plugin=true ;;
             esac
             case "$path" in
-              packaging/*|setup|tests/packaging.sh|tests/packaging/*|tests/setup-user.sh|tests/verify-release.sh|tests/ci-filter.sh|tests/distros-script.sh|tests/release-workflow.sh|tests/strict-apt-updates.sh|tests/omarchy-recipe-check.sh|tests/apt-install.sh|tests/user-unit-start.sh|tests/home-manager.sh|manifest.json|*.qml|*.js|preview.png|crates/daemon/Cargo.toml|.github/workflows/ci.yml|.github/workflows/distros.yml|.github/workflows/release.yml)
+              packaging/*|LICENSE|setup|tests/packaging.sh|tests/packaging/*|tests/setup-user.sh|tests/verify-release.sh|tests/ci-filter.sh|tests/distros-script.sh|tests/release-workflow.sh|tests/strict-apt-updates.sh|tests/omarchy-recipe-check.sh|tests/apt-install.sh|tests/user-unit-start.sh|tests/home-manager.sh|manifest.json|*.qml|*.js|preview.png|crates/daemon/Cargo.toml|.github/workflows/ci.yml|.github/workflows/distros.yml|.github/workflows/release.yml)
                 packaging=true ;;
             esac
             case "$path" in
@@ -147,13 +147,14 @@ jobs:
           # The lint findings are those of this ShellCheck release: a later Ubuntu revision of 0.9.0 passes, another version stops here.
           dpkg-query --show --showformat='${Version}\n' shellcheck | grep --quiet '^0\.9\.0-'
           for script in packaging/*.sh packaging/package/setup-user packaging/omarchy/pods/package-user-setup packaging/omarchy/pods/test.sh packaging/ci/omarchy-recipe-check.sh packaging/ci/apt-install.sh packaging/ci/user-unit-start.sh setup tests/packaging.sh tests/packaging/*.sh tests/setup-user.sh tests/ci-filter.sh tests/distros-script.sh tests/release-workflow.sh tests/strict-apt-updates.sh tests/omarchy-recipe-check.sh tests/apt-install.sh tests/user-unit-start.sh tests/home-manager.sh; do
-            if [ "$script" = packaging/web-install.sh ]; then
+            if [[ $script == packaging/web-install.sh || $script == tests/packaging/busctl-stub.sh ]]; then
               sh -n "$script"
             else
               bash -n "$script"
             fi
           done
           shellcheck -x -a packaging/*.sh packaging/package/setup-user packaging/omarchy/pods/package-user-setup packaging/omarchy/pods/test.sh packaging/ci/omarchy-recipe-check.sh packaging/ci/apt-install.sh packaging/ci/user-unit-start.sh setup tests/packaging.sh tests/setup-user.sh tests/ci-filter.sh tests/distros-script.sh tests/release-workflow.sh tests/strict-apt-updates.sh tests/omarchy-recipe-check.sh tests/apt-install.sh tests/user-unit-start.sh tests/home-manager.sh
+          shellcheck -s sh tests/packaging/busctl-stub.sh
           tests/packaging.sh
           tests/setup-user.sh
           packaging/omarchy/pods/test.sh
@@ -335,7 +336,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: packaging/ci/apt-install.sh pipewire pipewire-pulse bluez
+      - run: |
+          dependency_list=$(packaging/dependencies.sh list)
+          if [[ -z $dependency_list ]]; then
+            printf 'packaging/dependencies.sh list returned no packages\n' >&2
+            exit 1
+          fi
+          mapfile -t dependencies <<< "$dependency_list"
+          packaging/ci/apt-install.sh "${dependencies[@]}"
       - name: Install and start the shipped user unit with and without userns restriction
         run: |
           export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"

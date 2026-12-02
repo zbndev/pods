@@ -145,9 +145,15 @@ async fn serve(paths: Paths) -> ExitCode {
     let (media_requests, media_queue) = media::queue();
     let tap = mic::Tap::new();
     let (card_id, cards) = watch::channel(None);
+    let (keepalive_tx, keepalive_rx) = watch::channel(None);
     let runtime_dir = paths.runtime_dir;
-    let (source, mic_requests, mic_reader) =
-        mic::start(link.clone(), runtime_dir.clone(), Arc::clone(&tap), cards);
+    let (source, mic_requests, mic_reader) = mic::start(
+        link.clone(),
+        runtime_dir.clone(),
+        Arc::clone(&tap),
+        cards,
+        keepalive_rx,
+    );
     let state = hub.subscribe();
     let audio = audio::run(link.clone(), audio_queue, runtime_dir, state, card_id);
     let adapter = tokio::spawn(audio);
@@ -170,6 +176,7 @@ async fn serve(paths: Paths) -> ExitCode {
             monitor,
             case,
             mic: mic_requests,
+            keepalive: keepalive_tx,
             mic_reader,
             dictation: dictation::Outlet::new(connector_on(ATT_PSM)),
             sleep_bus,
@@ -188,9 +195,7 @@ async fn serve(paths: Paths) -> ExitCode {
         Err(error) => {
             log(&error);
             link::stop(&link, driver).await;
-            notify::stop(stop_notifier, notifier).await;
-            audio::stop(adapter).await;
-            mic::stop(source).await;
+            stop_adapters(stop_notifier, notifier, adapter, source).await;
             remove_state_file(&file).await;
             return ExitCode::FAILURE;
         }
@@ -209,22 +214,39 @@ async fn serve(paths: Paths) -> ExitCode {
     if let Some(driver) = driver {
         link::stop(&link, driver).await;
     }
-    // After the driver, so no notice comes in once the notifier is stopping.
-    notify::stop(stop_notifier, notifier).await;
-    // After the driver, whose end closes the adapters' queues and so ends them.
-    audio::stop(adapter).await;
-    mic::stop(source).await;
-    stop_bus(suspends).await;
-    stop_bus(bus).await;
-    if let Err(error) = socket::remove(&paths.socket).await {
-        log(&error);
-    }
-    remove_state_file(&file).await;
+    stop_adapters(stop_notifier, notifier, adapter, source).await;
+    close_session(&paths.socket, &file, suspends, bus).await;
     // Last: it returns once the stopped driver's sender is gone and the final change is written.
     finish_writer("prefs", prefs_writer).await;
     finish_writer("keys", keys_writer).await;
     finish_writer("case", case_writer).await;
     code
+}
+
+// The driver ends first so no notices or requests arrive while the adapters close.
+async fn stop_adapters(
+    stop_notifier: oneshot::Sender<()>,
+    notifier: JoinHandle<()>,
+    audio: JoinHandle<()>,
+    source: JoinHandle<()>,
+) {
+    notify::stop(stop_notifier, notifier).await;
+    audio::stop(audio).await;
+    mic::stop(source).await;
+}
+
+async fn close_session(
+    socket_path: &Path,
+    file: &StateFile,
+    suspends: JoinHandle<()>,
+    bus: JoinHandle<()>,
+) {
+    stop_bus(suspends).await;
+    stop_bus(bus).await;
+    if let Err(error) = socket::remove(socket_path).await {
+        log(&error);
+    }
+    remove_state_file(file).await;
 }
 
 async fn finish_writer(name: &str, writer: JoinHandle<()>) {

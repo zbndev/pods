@@ -8,6 +8,7 @@ use pods_fake::uplink::{DEFAULT_LEVEL, MARK_LINE, PERIOD, TONE_LINE, Uplink};
 use pods_mic::decode::{Decoded, Decoder};
 use pods_mic::level::MIC_GAIN_DB;
 use pods_mic::{CATCH_UP_BASE, CATCH_UP_FULL, OPENING_MAX_PPM, RATE_HZ, SAMPLES_PER_UNIT};
+pub(crate) use pods_pwrig::CAPTURE_RATE as RECORDER_RATE;
 use pods_pwrig::{Process, Recorder, Server, write_wav};
 use pods_samples::uplink::tone_unit;
 use serde_json::Value;
@@ -16,8 +17,6 @@ use super::dictation::{GRAPH_RATE, RECORDER_QUANTUM, SERVER_MIN_QUANTUM};
 use super::rig::Rig;
 use super::{Daemon, HANG_LIMIT, wait_for};
 
-/// Superwhisper's recorder takes 16 kHz.
-pub(crate) const RECORDER_RATE: u32 = 16_000;
 /// The largest gap between two packets seen from real pods.
 pub(crate) const WORST_GAP: Duration = Duration::from_millis(72);
 /// A window short enough to place a marked packet within a few ms, long enough to tell two lines a kilohertz apart.

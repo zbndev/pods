@@ -1,5 +1,6 @@
 //! One stream source node: its loop, context, core and stream, and the three callbacks the library runs.
 
+mod keepalive;
 mod properties;
 
 use std::ffi::{CStr, c_char, c_void};
@@ -15,6 +16,7 @@ use std::time::Duration;
 use rustix::net::{self, AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 
 use crate::{ffi, pod};
+use keepalive::Keepalive;
 use properties::{N_PROPERTIES, Properties};
 
 /// A local socket answers in milliseconds; two seconds is a stuck server.
@@ -87,12 +89,13 @@ impl OpenError {
     }
 }
 
-/// The fields drop in this order: the stream, the core and the context under the loop's lock, then the loop stops.
+/// The fields drop in this order: the streams, the core and the context under the loop's lock, then the loop stops.
 #[derive(Debug)]
 pub struct Source {
     unsteered: Arc<AtomicU64>,
     stream: Stream,
-    _core: Core,
+    keepalive: Option<Keepalive>,
+    core: Core,
     _context: Context,
     thread_loop: ThreadLoop,
 }
@@ -136,7 +139,8 @@ impl Source {
             Self {
                 unsteered,
                 stream,
-                _core: core,
+                keepalive: None,
+                core,
                 _context: context,
                 thread_loop,
             }

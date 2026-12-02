@@ -68,6 +68,7 @@ pub(super) fn start(
     runtime_dir: PathBuf,
     tap: Arc<Tap>,
     cards: watch::Receiver<Option<CardId>>,
+    keepalive: watch::Receiver<Option<u32>>,
 ) -> (
     JoinHandle<()>,
     watch::Sender<Request>,
@@ -75,7 +76,15 @@ pub(super) fn start(
 ) {
     let (requests, wanted) = watch::channel(Request::CLOSE);
     let (reader, opened) = watch::channel(None);
-    let source = tokio::spawn(run(wanted, inputs, runtime_dir, tap, reader, cards));
+    let source = tokio::spawn(run(
+        wanted,
+        inputs,
+        runtime_dir,
+        tap,
+        reader,
+        cards,
+        keepalive,
+    ));
     (source, requests, opened)
 }
 
@@ -87,6 +96,7 @@ async fn run(
     tap: Arc<Tap>,
     reader: watch::Sender<Option<Resync>>,
     mut cards: watch::Receiver<Option<CardId>>,
+    mut keepalive: watch::Receiver<Option<u32>>,
 ) {
     let (wake, mut wakes) = mpsc::channel(MIC_EVENT_QUEUE);
     let mut adapter = Adapter {
@@ -102,7 +112,15 @@ async fn run(
         retry_at: None,
     };
     loop {
-        let fact = match next(&mut requests, &mut wakes, &mut cards, adapter.retry_at).await {
+        let turn = next(
+            &mut requests,
+            &mut wakes,
+            &mut cards,
+            &mut keepalive,
+            adapter.retry_at,
+        )
+        .await;
+        let fact = match turn {
             Turn::Request => {
                 let request = requests.borrow_and_update().clone();
                 adapter.serve(request).await
@@ -110,11 +128,18 @@ async fn run(
             Turn::Ended => break,
             Turn::Woken => adapter.woken().await,
             Turn::Retry => adapter.open().await,
-            Turn::Card => None,
+            Turn::Card | Turn::Keepalive => None,
         };
+        let keepalive_fact =
+            if matches!(turn, Turn::Keepalive) || matches!(fact, Some(MicFact::Up(_))) {
+                let target = *keepalive.borrow_and_update();
+                adapter.update_keepalive(target).await
+            } else {
+                None
+            };
         let card = *cards.borrow_and_update();
         let card_fact = adapter.update_card(card).await;
-        if let Some(fact) = card_fact.or(fact)
+        if let Some(fact) = card_fact.or(keepalive_fact).or(fact)
             && inputs.send(Input::Mic(fact)).await.is_err()
         {
             break;
@@ -147,13 +172,15 @@ enum Turn {
     Woken,
     Retry,
     Card,
+    Keepalive,
 }
 
-/// The next request, wake, retry or card update, the driver's requests first.
+/// The next source turn, the driver's requests first.
 async fn next(
     requests: &mut watch::Receiver<Request>,
     wakes: &mut mpsc::Receiver<()>,
     cards: &mut watch::Receiver<Option<CardId>>,
+    keepalive: &mut watch::Receiver<Option<u32>>,
     retry_at: Option<Instant>,
 ) -> Turn {
     let mut retry = pin!(async move {
@@ -164,8 +191,10 @@ async fn next(
     });
     let mut changed = pin!(requests.changed());
     let mut card_changed = pin!(cards.changed());
+    let mut keepalive_changed = pin!(keepalive.changed());
     // A finished `changed` panics if polled again, and the audio adapter can end before this one.
     let mut cards_open = true;
+    let mut keepalive_open = true;
     poll_fn(|context| {
         if let Poll::Ready(changed) = changed.as_mut().poll(context) {
             return Poll::Ready(changed.map_or(Turn::Ended, |()| Turn::Request));
@@ -178,6 +207,13 @@ async fn next(
             match card_changed.as_mut().poll(context) {
                 Poll::Ready(Ok(())) => return Poll::Ready(Turn::Card),
                 Poll::Ready(Err(_)) => cards_open = false,
+                Poll::Pending => {}
+            }
+        }
+        if keepalive_open {
+            match keepalive_changed.as_mut().poll(context) {
+                Poll::Ready(Ok(())) => return Poll::Ready(Turn::Keepalive),
+                Poll::Ready(Err(_)) => keepalive_open = false,
                 Poll::Pending => {}
             }
         }
@@ -331,6 +367,32 @@ impl Adapter {
             }
             Err(error) => {
                 log(&format!("mic: card id update ended abnormally: {error}"));
+                self.reader.send_replace(None);
+                self.tap.close(());
+                Some(self.retry(id))
+            }
+        }
+    }
+
+    async fn update_keepalive(&mut self, target: Option<u32>) -> Option<MicFact> {
+        let mut opened = self.opened.take()?;
+        let id = opened.id;
+        match spawn_blocking(move || {
+            if let Err(error) = opened.source.set_keepalive(target) {
+                log(&format!(
+                    "mic: A2DP keepalive could not attach to sink {target:?}: {error}"
+                ));
+            }
+            opened
+        })
+        .await
+        {
+            Ok(opened) => {
+                self.opened = Some(opened);
+                None
+            }
+            Err(error) => {
+                log(&format!("mic: keepalive update ended abnormally: {error}"));
                 self.reader.send_replace(None);
                 self.tap.close(());
                 Some(self.retry(id))

@@ -12,8 +12,11 @@ fi
 fixture=$(mktemp -d "$fixture_parent/pods-setup-user.XXXXXX")
 touch "$fixture/.pods-setup-user-fixture"
 export TEST_FIXTURE="$fixture"
+# shellcheck source=tests/packaging/bluez-bus.sh
+source "$root/tests/packaging/bluez-bus.sh"
 cleanup() {
     local result=$?
+    bluez_bus_stop
     if [[ $fixture == "$fixture_parent"/pods-setup-user.* && -f $fixture/.pods-setup-user-fixture ]]; then
         if ((result != 0)) && [[ -f $fixture/result.log ]]; then cat -- "$fixture/result.log" >&2; fi
         rm -rf -- "$fixture"
@@ -133,6 +136,7 @@ show_state after
 [[ $(calls 'omarchy-shell -q shell rescanPlugins') == 1 ]]
 [[ $(calls 'omarchy-shell shell putBarWidget superwhisper.pods {}') == 2 ]]
 grep -Fq 'BlueZ experimental monitoring is off' "$fixture/result.log"
+if grep -Fq 'Pods could not ask BlueZ about hci0' "$fixture/result.log"; then exit 1; fi
 second_run_changes_nothing
 grep -Fqx 'systemctl --user start podsd.service' "$TEST_COMMANDS"
 
@@ -171,7 +175,7 @@ grep -Fqx "gtk-update-icon-cache -q -t $XDG_DATA_HOME/icons/hicolor" "$TEST_COMM
 [[ $(calls 'systemctl --user disable --now podsd.service') == 1 ]]
 [[ $(calls 'systemctl --user enable podsd.service') == 1 && $(calls 'systemctl --user restart podsd.service') == 1 ]]
 [[ $(calls 'omarchy-shell -q shell rescanPlugins') == 1 && $(calls 'omarchy-shell shell putBarWidget superwhisper.pods {}') == 0 ]]
-if grep -Fq 'BlueZ experimental monitoring' "$fixture/result.log"; then exit 1; fi
+if grep -Fq -e 'Pods could not ask BlueZ about hci0' -e 'BlueZ experimental monitoring' "$fixture/result.log"; then exit 1; fi
 second_run_changes_nothing
 
 printf '%s\n' 'Case: a web installer copy under a data folder reached through a symlink'
@@ -726,6 +730,13 @@ export PODS_TEST_NO_BLUEZ=1
 run_setup
 grep -Fq 'Pods could not ask BlueZ about hci0' "$fixture/result.log"
 if grep -Fq 'BlueZ experimental monitoring' "$fixture/result.log"; then exit 1; fi
+
+printf '%s\n' 'Case: real busctl against a BlueZ that never answers and one only a service file would start'
+bluez_bus_can_run
+new_home bluez-stall
+bluez_bus_case silent "$setup_user"
+new_home bluez-activation
+bluez_bus_case activatable "$setup_user"
 
 printf '%s\n' 'Case: run as root'
 new_home root

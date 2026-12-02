@@ -212,15 +212,23 @@ STUB
 done
 
 printf '%s\n' 'Testing the BlueZ hint when BlueZ does not answer'
-cp -- stubs/busctl stubs/busctl.orig
-printf '#!/bin/sh\nexit 1\n' > stubs/busctl
-chmod 0755 -- stubs/busctl
-"$install" --binary "$fixture/pods-good" > result.log 2>&1
-mv -f -- stubs/busctl.orig stubs/busctl
+PODS_TEST_NO_BLUEZ=1 "$install" --binary "$fixture/pods-good" > result.log 2>&1
 if grep -Fq 'BlueZ experimental monitoring is off' result.log; then exit 1; fi
 grep -Fq 'Pods could not ask BlueZ about hci0' result.log
 grep -Fq 'run omarchy pkg add pods or rerun the unpinned web installer' result.log
 "$uninstall"
+
+printf '%s\n' 'Testing the BlueZ probes with real busctl against a BlueZ that never answers'
+# A distribution container may lack a program this case needs or a passwd entry for its uid, so only there it may skip.
+if ((distro_check)) && ! bluez_bus_can_run; then
+    printf '%s\n' 'Skipped: this container cannot run the real busctl case'
+else
+    bluez_bus_can_run
+    bluez_bus_case silent "$install" --binary "$fixture/pods-good"
+    "$uninstall"
+    bluez_bus_case activatable "$install" --binary "$fixture/pods-good"
+    "$uninstall"
+fi
 
 printf '%s\n' 'Testing that the librepods binary goes only when its unit runs it from the home'
 legacy_unit="$XDG_CONFIG_HOME/systemd/user/librepods.service"
@@ -276,6 +284,7 @@ printf '%s\n' "sudo $*" >> "$TEST_COMMANDS"
 STUB
 cat > managers/pacman <<'STUB'
 #!/bin/sh
+printf '%s\n' "${0##*/} $*" >> "$TEST_COMMANDS"
 exit 1
 STUB
 cp -- managers/pacman managers/rpm
@@ -285,18 +294,36 @@ cp -- managers/pacman managers/dnf
 cp -- managers/pacman managers/zypper
 chmod 0755 -- managers/{sudo,pacman,rpm,dpkg-query,apt-get,dnf,zypper}
 deps="$root/packaging/dependencies.sh"
+
+expect_package_list() {
+    local manager=$1 pulse_package=$2 skip_packages=$3 before
+    before=$(wc -l < "$TEST_COMMANDS")
+    if ! PODS_SKIP_PACKAGES=$skip_packages PATH="$fixture/managers" "$deps" list > result.log; then
+        printf 'dependencies.sh list failed for %s with PODS_SKIP_PACKAGES=%s\n' "$manager" "$skip_packages" >&2
+        return 1
+    fi
+    printf '%s\n' pipewire "$pulse_package" bluez | cmp -- - result.log
+    [[ $(wc -l < "$TEST_COMMANDS") == "$before" ]]
+}
+
+printf '%s\n' 'Testing dependency lists without running package commands'
+expect_package_list pacman pipewire-pulse 0
+expect_package_list pacman pipewire-pulse 1
 PATH="$fixture/managers" "$deps" install
 grep -Fqx 'sudo pacman -S --needed --noconfirm pipewire pipewire-pulse bluez' "$TEST_COMMANDS"
 cp -- stubs/omarchy managers/omarchy
 PATH="$fixture/managers" "$deps" install
 grep -Fqx 'omarchy pkg add pipewire pipewire-pulse bluez' "$TEST_COMMANDS"
 rm -- managers/{omarchy,pacman}
+expect_package_list apt-get pipewire-pulse 0
 PATH="$fixture/managers" "$deps" install
 grep -Fqx 'sudo apt-get install -y pipewire pipewire-pulse bluez' "$TEST_COMMANDS"
 rm -- managers/apt-get
+expect_package_list dnf pipewire-pulseaudio 0
 PATH="$fixture/managers" "$deps" install
 grep -Fqx 'sudo dnf install -y pipewire pipewire-pulseaudio bluez' "$TEST_COMMANDS"
 rm -- managers/dnf
+expect_package_list zypper pipewire-pulseaudio 0
 PATH="$fixture/managers" "$deps" install
 grep -Fqx 'sudo zypper --non-interactive install pipewire pipewire-pulseaudio bluez' "$TEST_COMMANDS"
 mkdir -p -- no-managers
@@ -304,3 +331,11 @@ ln -s -- "$(command -v bash)" no-managers/bash
 ln -s -- "$(command -v id)" no-managers/id
 # A glibc distro with none of the four managers needs a way past the package step.
 expect_error 'PODS_SKIP_PACKAGES=1' env PATH="$fixture/no-managers" "$deps" install
+dependency_status=0
+PODS_SKIP_PACKAGES=1 PATH="$fixture/no-managers" "$deps" list > list.log 2> result.log || dependency_status=$?
+[[ $dependency_status == 1 && ! -s list.log ]]
+grep -Fq 'no supported package manager found' result.log
+dependency_status=0
+PODS_SKIP_PACKAGES=1 PATH="$fixture/managers" "$deps" invalid > list.log 2> result.log || dependency_status=$?
+[[ $dependency_status == 2 && ! -s list.log ]]
+grep -Fxq 'Usage: dependencies.sh install|check|list' result.log

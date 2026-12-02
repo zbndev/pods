@@ -2,11 +2,15 @@
 
 use std::any::Any;
 use std::collections::VecDeque;
+use std::io;
 use std::mem;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::os::fd::AsRawFd;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use mio::unix::SourceFd;
+use mio::{Events, Interest, Poll, Token};
 use pods_samples::uplink::START;
 use pods_samples::{Cell, Placed};
 use pods_sys::l2cap::{self, Channel, ChannelError, Received};
@@ -81,6 +85,8 @@ impl Side {
 struct Line {
     id: usize,
     side: Side,
+    /// A liveness check can borrow the descriptor without keeping it open between checks.
+    channel: Weak<Channel>,
     outbox: VecDeque<Vec<u8>>,
     hang_up: bool,
     deaf: bool,
@@ -166,14 +172,18 @@ impl Pods {
                 VecDeque::new()
             }
         };
+        let channel = Arc::new(channel);
         state.lines.push(Line {
             id,
             side,
+            channel: Arc::downgrade(&channel),
             outbox,
             hang_up: false,
             deaf: false,
         });
-        state.most_open = state.most_open.max(state.control_lines());
+        if matches!(side, Side::Control(_)) {
+            state.record_open_control_channels();
+        }
         let shared = Arc::clone(&self.shared);
         state.start(id, move || shared.run(id, side, channel));
     }
@@ -363,9 +373,23 @@ impl State {
         }
     }
 
-    fn control_lines(&self) -> usize {
-        let control = |line: &&Line| matches!(line.side, Side::Control(_));
-        self.lines.iter().filter(control).count()
+    fn record_open_control_channels(&mut self) {
+        let channels: Vec<_> = self
+            .lines
+            .iter()
+            .filter(|line| matches!(line.side, Side::Control(_)))
+            .filter_map(|line| line.channel.upgrade())
+            .collect();
+        let count = match closed_peers(&channels) {
+            Ok(closed) => channels.len().saturating_sub(closed),
+            Err(error) => {
+                self.failures.push(format!(
+                    "{THREAD_NAME}: could not check control channel hangups: {error}"
+                ));
+                channels.len()
+            }
+        };
+        self.most_open = self.most_open.max(count);
     }
 
     /// Queues on every open control channel what `packet` gives for the fault it was opened with.
@@ -440,7 +464,7 @@ impl Shared {
     }
 
     /// One channel's thread: serves it, closes it, then marks it closed whatever ended it.
-    fn run(&self, id: usize, side: Side, channel: Channel) {
+    fn run(&self, id: usize, side: Side, channel: Arc<Channel>) {
         let ended = self.serve_line(id, side, &channel);
         // Stamped before the drop, so the host never sees the close before its stamp.
         let closed = Instant::now();
@@ -595,6 +619,24 @@ impl Shared {
         }
         self.changed.notify_all();
     }
+}
+
+fn closed_peers(channels: &[Arc<Channel>]) -> io::Result<usize> {
+    let mut poll = Poll::new()?;
+    for (index, channel) in channels.iter().enumerate() {
+        poll.registry().register(
+            &mut SourceFd(&channel.as_raw_fd()),
+            Token(index),
+            Interest::READABLE,
+        )?;
+    }
+    let mut events = Events::with_capacity(channels.len());
+    poll.poll(&mut events, Some(Duration::ZERO))?;
+    // Linux reports a full hangup even with packets unread, before the worker can reap the line.
+    Ok(events
+        .iter()
+        .filter(|event| event.is_read_closed() && event.is_write_closed())
+        .count())
 }
 
 /// The host closed its end: a reset when it left packets unread (`unix_release_sock` in `net/unix/af_unix.c`), a broken pipe on a later send.

@@ -25,6 +25,8 @@ mod tests {
 
     use crate::support::{DESCRIPTION, LATENCY_NS, NAME, PRIORITY, RATE, isolate, spec};
 
+    const KEEPALIVE: &str = "pods_a2dp_keepalive";
+
     /// Half of full scale.
     const AMPLITUDE: f64 = 0.5;
     const LEVEL_TOLERANCE_DB: f64 = 0.5;
@@ -473,6 +475,90 @@ mod tests {
         assert_eq!(events.recv_timeout(WITHIN), Ok(Event::Lost));
         drop(source);
         // The drop ended the callbacks, so a closed channel with nothing in it is one loss and no more.
+        assert_eq!(
+            events.recv_timeout(WITHIN),
+            Err(RecvTimeoutError::Disconnected)
+        );
+    }
+
+    #[test]
+    fn keepalive_streams_exact_silence_and_leaves_the_source_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = Server::start(dir.path());
+        let before = threads();
+        let (mut source, events) = open(&server.socket(), tone(1_000.0)).unwrap();
+        let mic_node = server.wait_node(NAME, WITHIN);
+        let mic = Recorder::superwhisper(&server, NAME, &dir.path().join("capture.wav"));
+        server.link(NAME, mic.node());
+        assert_eq!(events.recv_timeout(WITHIN), Ok(Event::Streaming));
+        let source_threads = threads();
+        let sink = Recorder::float(&server, KEEPALIVE, &dir.path().join("keepalive.wav"));
+        let node = server.wait_node(sink.node(), WITHIN);
+        let serial = node["info"]["props"]["object.serial"].as_u64().unwrap();
+        let serial = u32::try_from(serial).unwrap();
+        source.set_keepalive(Some(serial)).unwrap();
+        let first = server.wait_node(KEEPALIVE, WITHIN);
+        source.set_keepalive(Some(serial)).unwrap();
+        assert_eq!(
+            server.wait_node(KEEPALIVE, WITHIN)["info"]["props"]["object.serial"],
+            first["info"]["props"]["object.serial"]
+        );
+        assert_eq!(
+            first["info"]["props"]["client.id"],
+            mic_node["info"]["props"]["client.id"]
+        );
+
+        server.link(KEEPALIVE, sink.node());
+        let wanted = frames(LEAD, sink.rate());
+        sink.wait_frames(wanted, WITHIN);
+        assert_eq!(
+            threads(),
+            source_threads,
+            "the keepalive started another thread"
+        );
+        let samples = sink.finish_float();
+        assert!(samples.len() >= wanted);
+        assert!(
+            samples
+                .iter()
+                .all(|sample| *sample == [0; size_of::<f32>()])
+        );
+
+        source.set_keepalive(None).unwrap();
+        server.wait_no_node(KEEPALIVE, WITHIN);
+        let already = usize::try_from(mic.frames_on_disk()).unwrap();
+        mic.wait_frames(already.saturating_add(frames(LEAD, mic.rate())), WITHIN);
+        let current = server.wait_node(NAME, WITHIN);
+        assert_eq!(
+            current["info"]["props"]["object.serial"],
+            mic_node["info"]["props"]["object.serial"]
+        );
+        assert_eq!(events.try_recv(), Err(mpsc::TryRecvError::Empty));
+
+        source.set_keepalive(Some(serial)).unwrap();
+        let held = server.wait_node(KEEPALIVE, WITHIN);
+        assert_eq!(held["info"]["props"]["target.object"], serial);
+        let other = server.wait_node(mic.node(), WITHIN)["info"]["props"]["object.serial"].clone();
+        let other_serial = u32::try_from(other.as_u64().unwrap()).unwrap();
+        source.set_keepalive(Some(other_serial)).unwrap();
+        let moved = server.wait_node(KEEPALIVE, WITHIN);
+        assert_eq!(moved["info"]["props"]["target.object"], other);
+        assert_ne!(
+            moved["info"]["props"]["object.serial"],
+            held["info"]["props"]["object.serial"]
+        );
+        drop(source);
+        server.wait_no_node(KEEPALIVE, WITHIN);
+        server.wait_no_node(NAME, WITHIN);
+        let dropped = Instant::now();
+        while threads() != before {
+            assert!(
+                dropped.elapsed() < WITHIN,
+                "{} threads, {before} before",
+                threads()
+            );
+            thread::yield_now();
+        }
         assert_eq!(
             events.recv_timeout(WITHIN),
             Err(RecvTimeoutError::Disconnected)

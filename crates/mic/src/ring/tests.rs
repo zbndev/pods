@@ -367,7 +367,7 @@ fn a_lapped_reader_counts_only_the_frames_the_writer_overwrote() {
 
 #[test]
 fn steering_brings_a_late_reader_back_within_the_realign_bound() {
-    // Ruling A gives one second of fast audio, enough to recover from this 60 ms stall.
+    // CATCH_UP_MAX_MS allows 1 s of fast audio per stall, enough to recover from this 60 ms stall.
     const LATE_PERIOD: Duration = Duration::from_millis(60);
     const RECOVERY: Duration = Duration::from_secs(5);
     let ring = Arc::new(Ring::new());
@@ -570,7 +570,7 @@ fn a_60_ms_stall_preserves_speech_through_the_recorder_deadline() {
 fn a_200_ms_stall_preserves_speech_and_bounds_the_remaining_tail() {
     use std::io::{self, Write};
 
-    // Ruling A caps fast audio at 1 s per stall. DoAP ceilings allow 1 ms above the measured frame counts.
+    // CATCH_UP_MAX_MS caps fast audio at 1 s per stall. DoAP ceilings allow 1 ms above the measured frame counts.
     const QUEUED_AT_ONE_SECOND: usize = 13_725;
     const MISSED_AT_ONE_SECOND: usize = 7_312;
     const QUEUED_AT_THREE_SECONDS: usize = 13_469;

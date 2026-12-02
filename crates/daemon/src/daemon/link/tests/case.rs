@@ -57,6 +57,7 @@ fn keyed_driver(
     let (requests, _unread) = mpsc::channel(REQUEST_QUEUE);
     let (case, memory) = watch::channel(kept);
     let outlets = Outlets {
+        keepalive: watch::channel(None).0,
         case,
         ..unread_outlets()
     };

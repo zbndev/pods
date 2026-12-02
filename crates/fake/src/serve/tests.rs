@@ -71,6 +71,7 @@ fn pods_with_a_full_outbox() -> Pods {
     let unread = Line {
         id: 0,
         side: CONTROL,
+        channel: Weak::new(),
         outbox: VecDeque::new(),
         hang_up: false,
         deaf: false,
@@ -190,6 +191,46 @@ fn an_open_channel_is_not_counted_closed() {
     );
     drop(host);
     pods.finish().unwrap();
+}
+
+#[test]
+fn a_closed_host_is_not_counted_while_its_line_awaits_reaping() {
+    let pods = Pods::new(Profile::default());
+    let (first, first_end) = crate::pair();
+    let first_end = Arc::new(first_end);
+    // Keep the first line without a worker so it cannot be reaped before the replacement opens.
+    let mut state = pods.shared.lock();
+    state.lines.push(Line {
+        id: 0,
+        side: CONTROL,
+        channel: Arc::downgrade(&first_end),
+        outbox: VecDeque::new(),
+        hang_up: false,
+        deaf: false,
+    });
+    state.next_line = 1;
+    drop(state);
+    first.send(&[0xee]).unwrap();
+    first_end.send(&[0xee]).unwrap();
+    drop(first);
+
+    let (second, second_end) = crate::pair();
+    pods.serve(second_end);
+    assert_eq!(pods.most_open_at_once(), 1);
+    pods.finish().unwrap();
+    drop((first_end, second));
+}
+
+#[test]
+fn two_live_hosts_count_as_two_open_channels() {
+    let pods = Pods::new(Profile::default());
+    let (first, first_end) = crate::pair();
+    pods.serve(first_end);
+    let (second, second_end) = crate::pair();
+    pods.serve(second_end);
+    assert_eq!(pods.most_open_at_once(), 2);
+    pods.finish().unwrap();
+    drop((first, second));
 }
 
 #[test]

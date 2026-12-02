@@ -495,21 +495,34 @@ write_path_file "$config_home/environment.d/60-pods-path.conf" "$path_env" ||
     printf 'pods: could not write environment.d PATH file\n' >&2
 if [[ -z ${INVOCATION_ID:-} ]]; then
     for rc in "$HOME/.bashrc" "$HOME/.zshrc"; do
-        if ! grep -Fqx -- "$path_open" "$rc" 2>/dev/null; then
-            if ! printf '\n%s\n%s\n%s\n' "$path_open" "$path_export" "$path_close" >> "$rc"; then
-                printf 'pods: could not update %s\n' "$rc" >&2
-            fi
+        if [[ -e $rc && ! -f $rc ]]; then
+            printf 'pods: could not update %s\n' "$rc" >&2
+            continue
         fi
+        if grep -Fqx -- "$path_open" "$rc" 2>/dev/null; then continue; fi
+        # Add only a missing line terminator, so uninstall never has to guess who owns a blank line.
+        separator=
+        if [[ -s $rc ]]; then
+            if ! last_byte_newlines=$(tail -c 1 -- "$rc" | wc -l); then
+                printf 'pods: could not update %s\n' "$rc" >&2
+                continue
+            fi
+            if ((last_byte_newlines == 0)); then separator=$'\n'; fi
+        fi
+        printf '%s%s\n%s\n%s\n' "$separator" "$path_open" "$path_export" "$path_close" >> "$rc" ||
+            printf 'pods: could not update %s\n' "$rc" >&2
     done
     write_path_file "$config_home/fish/conf.d/pods.fish" "$path_fish" ||
         printf 'pods: could not write fish PATH file\n' >&2
 fi
 
-# Sample input: b true for Powered, then as 1 "or_patterns".
-if ! busctl --system --timeout=2 get-property org.bluez /org/bluez/hci0 org.bluez.Adapter1 Powered >/dev/null 2>&1; then
+# Sample input: v b true for Powered, then v as 1 "or_patterns".
+if ! busctl --system --timeout=2 --auto-start=no call org.bluez /org/bluez/hci0 \
+    org.freedesktop.DBus.Properties Get ss org.bluez.Adapter1 Powered >/dev/null 2>&1; then
     printf 'Pods could not ask BlueZ about hci0. Check that bluetooth.service is running.\n'
-elif ! monitor=$(busctl --system --timeout=2 get-property org.bluez /org/bluez/hci0 \
-    org.bluez.AdvertisementMonitorManager1 SupportedMonitorTypes 2>/dev/null) || [[ $monitor != *or_patterns* ]]; then
+elif ! monitor=$(busctl --system --timeout=2 --auto-start=no call org.bluez /org/bluez/hci0 \
+    org.freedesktop.DBus.Properties Get ss org.bluez.AdvertisementMonitorManager1 SupportedMonitorTypes 2>/dev/null) ||
+    [[ $monitor != *or_patterns* ]]; then
     printf 'BlueZ experimental monitoring is off. Enable it for case, lid and ear state while AirPods are away.\n'
 fi
 printf 'Installed Pods %s. Reopen your shell for the PATH update.\n' "$version"

@@ -164,6 +164,7 @@ fn a_request_is_read_before_a_wake_already_waiting() {
     let runtime = Builder::new_current_thread().enable_time().build().unwrap();
     let (requests_in, mut requests) = watch::channel(Request::CLOSE);
     let (_card_ids, mut cards) = watch::channel(None);
+    let (_keepalive, mut keepalives) = watch::channel(None);
     let (wake, mut wakes) = mpsc::channel(1);
     wake.try_send(()).unwrap();
     let open = Request {
@@ -176,13 +177,31 @@ fn a_request_is_read_before_a_wake_already_waiting() {
     };
     requests_in.send(Request::CLOSE).unwrap();
     requests_in.send(open.clone()).unwrap();
-    let turn = runtime.block_on(next(&mut requests, &mut wakes, &mut cards, None));
+    let turn = runtime.block_on(next(
+        &mut requests,
+        &mut wakes,
+        &mut cards,
+        &mut keepalives,
+        None,
+    ));
     assert!(matches!(turn, Turn::Request));
     assert_eq!(*requests.borrow_and_update(), open);
-    let turn = runtime.block_on(next(&mut requests, &mut wakes, &mut cards, None));
+    let turn = runtime.block_on(next(
+        &mut requests,
+        &mut wakes,
+        &mut cards,
+        &mut keepalives,
+        None,
+    ));
     assert!(matches!(turn, Turn::Woken));
     drop(requests_in);
-    let turn = runtime.block_on(next(&mut requests, &mut wakes, &mut cards, None));
+    let turn = runtime.block_on(next(
+        &mut requests,
+        &mut wakes,
+        &mut cards,
+        &mut keepalives,
+        None,
+    ));
     assert!(matches!(turn, Turn::Ended));
 }
 
@@ -204,15 +223,24 @@ fn a_retry_wakes_after_the_audio_adapter_ends() {
         .unwrap();
     let (_requests_in, mut requests) = watch::channel(Request::CLOSE);
     let (card_ids, mut cards) = watch::channel(None);
+    let (keepalive, mut keepalives) = watch::channel(None);
     drop(card_ids);
+    drop(keepalive);
     let (_wake, mut wakes) = mpsc::channel(1);
     let turn = runtime.block_on(async {
         let [first, ..] = AUDIO_RETRY_MS;
         let retry_at = Instant::now()
             .checked_add(Duration::from_millis(first))
             .unwrap();
-        // The retry wakes the same pending turn after the card watch has closed.
-        next(&mut requests, &mut wakes, &mut cards, Some(retry_at)).await
+        // The retry wakes the same pending turn after the card and keepalive watches have closed.
+        next(
+            &mut requests,
+            &mut wakes,
+            &mut cards,
+            &mut keepalives,
+            Some(retry_at),
+        )
+        .await
     });
     assert!(matches!(turn, Turn::Retry));
 }

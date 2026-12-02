@@ -259,14 +259,15 @@ place_widget() {
     printf 'pods: the bar widget will be placed the next time setup-user runs\n' >&2
 }
 
-# Sample input: b true for Powered, then as 1 "or_patterns".
+# Sample input: v b true for Powered, then v as 1 "or_patterns".
 bluez_hint() {
     local monitor
-    if ! busctl --system --timeout="$bluez_probe_timeout_s" get-property org.bluez /org/bluez/hci0 \
-        org.bluez.Adapter1 Powered >/dev/null 2>&1; then
+    if ! busctl --system --timeout="$bluez_probe_timeout_s" --auto-start=no call org.bluez /org/bluez/hci0 \
+        org.freedesktop.DBus.Properties Get ss org.bluez.Adapter1 Powered >/dev/null 2>&1; then
         printf 'Pods could not ask BlueZ about hci0. Check that bluetooth.service is running.\n'
-    elif ! monitor=$(busctl --system --timeout="$bluez_probe_timeout_s" get-property org.bluez /org/bluez/hci0 \
-        org.bluez.AdvertisementMonitorManager1 SupportedMonitorTypes 2>/dev/null) || [[ $monitor != *or_patterns* ]]; then
+    elif ! monitor=$(busctl --system --timeout="$bluez_probe_timeout_s" --auto-start=no call org.bluez /org/bluez/hci0 \
+        org.freedesktop.DBus.Properties Get ss org.bluez.AdvertisementMonitorManager1 SupportedMonitorTypes 2>/dev/null) ||
+        [[ $monitor != *or_patterns* ]]; then
         printf 'BlueZ experimental monitoring is off. Enable it for case, lid and ear state while AirPods are away.\n'
     fi
 }

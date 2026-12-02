@@ -125,5 +125,10 @@ jobs:
               dnf) dnf install -y --allowerasing curl tar zstd coreutils diffutils findutils python3 util-linux /usr/bin/script pipewire pipewire-pulseaudio bluez ;;
               zypper) zypper --non-interactive install curl tar zstd coreutils diffutils findutils python3 util-linux pipewire pipewire-pulseaudio bluez ;;
             esac
-            exec setpriv --reuid=10001 --regid=10001 --clear-groups bash /workspace/tests/packaging.sh --check-distro
+            distro_uid=10001
+            # The private dbus-daemon resolves the packaging test uid through NSS.
+            if ! getent passwd "$distro_uid" >/dev/null; then
+              printf "pods-ci:x:%s:%s::/tmp:/bin/bash\n" "$distro_uid" "$distro_uid" >> "${DISTROS_PASSWD_FILE:-/etc/passwd}"
+            fi
+            exec setpriv --reuid="$distro_uid" --regid="$distro_uid" --clear-groups bash /workspace/tests/packaging.sh --check-distro
           '

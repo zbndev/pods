@@ -19,6 +19,7 @@ mod tests {
     use pods_core::policy::dictation::DOAP_STOP_ANSWER_MS;
     use pods_fake::doap::FRAME;
     use pods_proto::doap::{STOP_REASON_UNSOLICITED, doap_mode_off};
+    use pods_pwrig::Recorder;
     use pods_samples::NAME;
     use pods_samples::uplink::state_marker;
 
@@ -28,7 +29,8 @@ mod tests {
     };
     use super::support::pipewire::{node_name, record, wait_node};
     use super::support::recording::{
-        CaptureError, OPENING_RATIO, assert_sounds, counts_after_leaving, pace, retry_rig_miss,
+        CaptureError, OPENING_RATIO, assert_sounds, counts_after_leaving, frames_at, pace,
+        retry_rig_miss,
     };
     use super::support::uplink::{assert_no_sink_call, move_sink, read_up_to_now};
     use super::support::{HANG_LIMIT, pause, wait_for};
@@ -36,6 +38,12 @@ mod tests {
     const MAX_TAIL: Duration = Duration::from_millis(100);
     const MARK_FRAMES: u32 = 3;
     const MARK_LENGTH: Duration = FRAME.saturating_mul(MARK_FRAMES);
+
+    fn wait_for_recorded_span(recorder: &Recorder<'_>, span: Duration) {
+        let before = usize::try_from(recorder.frames_on_disk()).unwrap();
+        let wanted = frames_at(span, recorder.rate());
+        recorder.wait_frames(before.saturating_add(wanted), HANG_LIMIT);
+    }
 
     #[test]
     fn short_dictation_with_leading_silence_keeps_first_and_last_word() {
@@ -417,7 +425,7 @@ mod tests {
         let (suspended, resumed) = wait_restore(&fixture.audio, &fixture.device);
         assert_hold(suspended, resumed);
         status(&fixture.rig, "streaming");
-        pause(MARK_LENGTH.saturating_add(MAX_TAIL));
+        wait_for_recorded_span(&recorder, MARK_LENGTH.saturating_add(MAX_TAIL));
         let samples = recorder.finish();
         fixture.stopped(1);
         assert!(!dictation_marks(&samples).is_empty(), "missing DoAP audio");
