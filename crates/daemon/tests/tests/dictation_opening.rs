@@ -7,12 +7,21 @@ use super::*;
 
 #[test]
 fn a_reconnected_recorder_keeps_its_opening_after_a_stray_uplink_sdu() {
+    retry_rig_miss(reconnected_recorder);
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "the reconnect steps and the recorder link checks share one timeline"
+)]
+fn reconnected_recorder() -> Option<CaptureError> {
     use pods_fake::doap::Table;
     use pods_fake::uplink::{DEFAULT_LEVEL, TONE_LINE, UNITS_PER_PACKET};
     use pods_samples::MODEL_NUMBER;
     use pods_samples::uplink::{audio_sdu, tone_unit};
     use pods_trap::Answer;
 
+    use super::super::support::dictation::{SERVER_MIN_QUANTUM, relink_judged_capture};
     use super::super::support::doap::route;
     use super::super::support::pipewire::{links_of, node_name, start, wait_node};
     use super::super::support::recording::LEFT;
@@ -56,11 +65,13 @@ fn a_reconnected_recorder_keeps_its_opening_after_a_stray_uplink_sdu() {
     let linked = Instant::now();
     let links = links_of(&server.dump(), &node);
     assert_eq!(links.len(), 1);
-    let link_id = links[0]["id"].as_u64().unwrap().to_string();
+    let link_id = links[0]["id"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("missing link id"));
     pause(FIRST_SPAN.saturating_sub(linked.elapsed()));
     let unlinked = server
         .command("pw-link")
-        .args(["-d", &link_id])
+        .args(["-d", &link_id.to_string()])
         .output()
         .unwrap();
     assert!(unlinked.status.success(), "{unlinked:?}");
@@ -70,7 +81,7 @@ fn a_reconnected_recorder_keeps_its_opening_after_a_stray_uplink_sdu() {
             .any(|line| line.starts_with(LEFT))
             .then_some(())
     });
-    server.link(&source, recorder.node());
+    let recorder = relink_judged_capture(&rig, &server, recorder, SERVER_MIN_QUANTUM);
     wait_for("the second span to start", || {
         (log().lines().filter(|line| *line == LINKED).count() == 2).then_some(())
     });
@@ -79,6 +90,11 @@ fn a_reconnected_recorder_keeps_its_opening_after_a_stray_uplink_sdu() {
     device.pods.send(&audio_sdu(0, &units));
     read_up_to_now(&rig, &device);
 
+    if doap.mode_seen() {
+        let error = recorder.setup_race("dictation mode set before capture was listed");
+        rig.finish();
+        return Some(error);
+    }
     audio.add_recorder(&source, CAPTURE);
     wait_for("dictation mode set", || doap.mode_seen().then_some(()));
     let marked = Instant::now();
@@ -87,32 +103,47 @@ fn a_reconnected_recorder_keeps_its_opening_after_a_stray_uplink_sdu() {
     pause(HOLD_OPENING.saturating_sub(marked.elapsed()));
     doap.release_start();
     status(&rig, "streaming");
-    ready_to_read(&recorder, HOLD_OPENING + MAX_TAIL);
-    pause(HOLD_OPENING + MAX_TAIL);
-    let samples = recorder.finish();
+    recorder.wait_more(HOLD_OPENING.saturating_add(MAX_TAIL));
+    let lengths = [MARK_LENGTH];
+    let stopped = recorder.stop();
     status(&rig, "armed");
+    let counts = counts_after_leaving(&rig);
+    let daemon_log = log();
 
-    let mut fixture = Fixture {
+    let fixture = Fixture {
         rig,
         device,
         audio,
         server,
+        min_quantum: SERVER_MIN_QUANTUM,
     };
-    let timing = opening(&mut fixture);
-    let log = log();
-    let second_span = log.lines().filter(|line| line.starts_with(LEFT)).nth(1);
+    if let Err(error) = stopped.judge(&lengths, counts, &daemon_log) {
+        read_up_to_now(&fixture.rig, &fixture.device);
+        fixture.no_uplink();
+        fixture.finish();
+        return Some(error);
+    }
+    let second_span = daemon_log
+        .lines()
+        .filter(|line| line.starts_with(LEFT))
+        .nth(1);
     assert!(
         second_span.is_some_and(|line| line.contains("accepted SDUs 1,")),
         "{second_span:?}"
     );
-    assert_marks(&samples, 1, MARK_LENGTH, timing);
     read_up_to_now(&fixture.rig, &fixture.device);
     fixture.no_uplink();
     fixture.finish();
+    None
 }
 
 #[test]
 fn burst_only_short_dictation_plays_the_burst_when_flushed_at_stop() {
+    retry_rig_miss(burst_only_short_dictation);
+}
+
+fn burst_only_short_dictation() -> Option<CaptureError> {
+    use super::super::support::dictation::judged_capture;
     use super::super::support::sleep::sleep;
 
     const BURST_FRAMES: u32 = 4;
@@ -124,8 +155,14 @@ fn burst_only_short_dictation_plays_the_burst_when_flushed_at_stop() {
     doap.burst(BURST_FRAMES, BURST_FRAMES);
     doap.mark(u32::MAX);
     doap.stall(NO_STEADY);
+    let recorder = judged_capture(&fixture.rig, &fixture.server, fixture.min_quantum);
+    if doap.mode_seen() {
+        let error = recorder.setup_race("dictation mode set before capture was listed");
+        fixture.no_uplink();
+        fixture.finish();
+        return Some(error);
+    }
     fixture.list(CAPTURE);
-    let recorder = record(&fixture.rig, &fixture.server, "burst.wav");
     fixture.streaming(1);
     wait_for("the burst notification", || {
         fixture
@@ -137,21 +174,32 @@ fn burst_only_short_dictation_plays_the_burst_when_flushed_at_stop() {
     });
     sleep(&mut fixture.rig);
     fixture.stopped(1);
-    pause(FLUSH_SPAN);
-    assert_marks(&recorder.finish(), 1, BURST_LENGTH, (0, None));
+    recorder.wait_more(FLUSH_SPAN);
+    let lengths = [BURST_LENGTH];
+    let stopped = recorder.stop();
+    let counts = counts_after_leaving(&fixture.rig);
+    let log = fixture.rig.daemon().log();
+    if let Err(error) = stopped.judge(&lengths, counts, &log) {
+        fixture.no_uplink();
+        fixture.finish();
+        return Some(error);
+    }
     fixture.no_uplink();
     fixture.finish();
+    None
 }
 
 #[test]
 fn two_dictations_keep_their_pre_roll_while_the_source_stays_running() {
-    use super::super::support::recording::frames_at;
+    retry_rig_miss(two_dictations);
+}
 
+fn two_dictations() -> Option<CaptureError> {
     const PLAYBACK_SPAN: Duration = Duration::from_secs(30);
     const SILENT_FRAMES: u32 = 10;
     const HELD_START: Duration = FRAME.saturating_mul(SILENT_FRAMES + 1);
     const PLAY_OPENING: Duration = FRAME.saturating_mul(25);
-    let fixture = Fixture::with_recorder_quantum();
+    let mut fixture = Fixture::with_recorder_quantum();
     let playback = pace(&fixture.rig, &fixture.server, PLAYBACK_SPAN);
     let doap = fixture.device.pods.doap();
     for count in 1..=2 {
@@ -159,9 +207,15 @@ fn two_dictations_keep_their_pre_roll_while_the_source_stays_running() {
         doap.silent(SILENT_FRAMES);
         doap.mark(MARK_FRAMES);
         // With the source already running, listing the second recorder starts the DoAP deadline.
-        let listed = (count == 1).then(|| fixture.list(CAPTURE));
-        let recorder = fixture.capture();
-        let listed = listed.unwrap_or_else(|| fixture.list(CAPTURE));
+        let recorder = fixture.judged_capture();
+        if doap.mode_seen() {
+            let error = recorder.setup_race("dictation mode set before capture was listed");
+            drop(playback);
+            fixture.no_uplink();
+            fixture.finish();
+            return Some(error);
+        }
+        let listed = fixture.list(CAPTURE);
         wait_for("dictation mode set", || doap.mode_seen().then_some(()));
         let mode = Instant::now();
         if count == 1 {
@@ -172,17 +226,23 @@ fn two_dictations_keep_their_pre_roll_while_the_source_stays_running() {
         pause(HELD_START.saturating_sub(mode.elapsed()));
         doap.release_start();
         fixture.streaming(count);
-        // The opening is counted in frames the recorder got, as a stalled graph hands them over late.
-        let streamed = usize::try_from(recorder.frames_on_disk()).unwrap();
-        let opening_frames = frames_at(PLAY_OPENING, recorder.rate());
-        recorder.wait_frames(streamed.saturating_add(opening_frames), HANG_LIMIT);
-        let samples = recorder.finish();
+        recorder.wait_more(PLAY_OPENING);
+        let lengths = [MARK_LENGTH];
+        let stopped = recorder.stop();
         assert_eq!(wait_node(&fixture.server)["info"]["state"], "running");
         fixture.audio.remove_recorder(listed);
         fixture.stopped(usize::try_from(count).unwrap());
-        assert_marks(&samples, 1, MARK_LENGTH, (0, None));
+        let counts = counts_after_leaving(&fixture.rig);
+        let log = fixture.rig.daemon().log();
+        if let Err(error) = stopped.judge(&lengths, counts, &log) {
+            drop(playback);
+            fixture.no_uplink();
+            fixture.finish();
+            return Some(error);
+        }
     }
     drop(playback);
     fixture.no_uplink();
     fixture.finish();
+    None
 }

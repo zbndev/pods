@@ -27,133 +27,11 @@ mkdir stubs
 export PATH="$fixture/stubs:$PATH"
 packaged_plugin=/usr/share/pods/plugin
 web_unit="$root/packaging/systemd/podsd.service"
-real_id=$(command -v id)
-real_ln=$(command -v ln)
-real_flock=$(command -v flock)
 # 2000-01-01 00:00 UTC, older than any run of this suite.
 known_mtime=946684800
 
-cat > stubs/systemctl <<'STUB'
-#!/bin/sh
-set -eu
-printf '%s\n' "systemctl $*" >> "$TEST_COMMANDS"
-[ "$1" = --user ] || exit 3
-units="$XDG_RUNTIME_DIR/units"
-mkdir -p -- "$units"
-# Deletes one unit state file, only from below the marked fixture.
-remove_state() {
-    case $TEST_FIXTURE in
-        /?*) ;;
-        *) exit 5 ;;
-    esac
-    case $1 in
-        "$TEST_FIXTURE"/?*) ;;
-        *) exit 5 ;;
-    esac
-    [ -f "$TEST_FIXTURE/.pods-setup-user-fixture" ] || exit 5
-    rm -f -- "$1"
-}
-case "$2" in
-    daemon-reload) [ -z "${PODS_TEST_RELOAD_FAIL:-}" ] ;;
-    is-enabled)
-        if [ "$3" = --quiet ]; then
-            test -f "$units/$4.enabled"
-        elif [ -f "$units/$3.masked" ]; then
-            printf 'masked\n'
-            exit 1
-        elif [ -f "$units/$3.masked-runtime" ]; then
-            printf 'masked-runtime\n'
-            exit 1
-        elif [ -f "$units/$3.enabled" ]; then
-            printf 'enabled\n'
-        else
-            printf 'disabled\n'
-            exit 1
-        fi
-        ;;
-    enable) [ ! -f "$units/$3.masked" ] && [ ! -f "$units/$3.masked-runtime" ] && touch "$units/$3.enabled" ;;
-    disable)
-        if [ "$3" = --now ]; then
-            remove_state "$units/$4.enabled"
-            # The unit is disabled first, then its stop fails.
-            [ -z "${PODS_TEST_STOP_FAIL:-}" ]
-            remove_state "$units/$4.active"
-        else
-            remove_state "$units/$3.enabled"
-        fi
-        ;;
-    start|restart) touch "$units/$3.active" ;;
-    stop) remove_state "$units/$3.active" ;;
-    show)
-        # Answers show -p FragmentPath --value UNIT with the first unit file on the user search path.
-        [ "$3 $4 $5" = '-p FragmentPath --value' ] || exit 4
-        for fragment in "$XDG_CONFIG_HOME/systemd/user/$6" "$XDG_RUNTIME_DIR/systemd/user/$6" "$XDG_DATA_HOME/systemd/user/$6"; do
-            if [ -e "$fragment" ] || [ -L "$fragment" ]; then
-                printf '%s\n' "$fragment"
-                exit 0
-            fi
-        done
-        printf '/usr/lib/systemd/user/%s\n' "$6"
-        ;;
-    *) exit 4 ;;
-esac
-STUB
-cat > stubs/pods <<'STUB'
-#!/bin/sh
-printf '%s\n' "pods $*" >> "$TEST_COMMANDS"
-if [ "$1" != status ] || [ -n "${PODS_TEST_DEAD:-}" ] || [ ! -f "$XDG_RUNTIME_DIR/units/podsd.service.active" ]; then
-    exit 1
-fi
-printf '{"connected":false,"schema_version":1}\n'
-STUB
-cat > stubs/omarchy <<'STUB'
-#!/bin/sh
-printf '%s\n' "omarchy $*" >> "$TEST_COMMANDS"
-[ -z "${PODS_TEST_SHELL_AWAY:-}" ]
-STUB
-cat > stubs/omarchy-shell <<'STUB'
-#!/bin/sh
-printf '%s\n' "omarchy-shell $*" >> "$TEST_COMMANDS"
-[ -z "${PODS_TEST_SHELL_AWAY:-}" ] || exit 1
-if [ "$*" = 'shell putBarWidget superwhisper.pods {}' ]; then
-    # The first answer is that of a shell still scanning its plugins.
-    if [ -f "$XDG_RUNTIME_DIR/scanned" ]; then
-        printf 'ok\n'
-    else
-        touch "$XDG_RUNTIME_DIR/scanned"
-        printf 'not ready\n'
-    fi
-fi
-STUB
-cat > stubs/busctl <<'STUB'
-#!/bin/sh
-[ -z "${PODS_TEST_NO_BLUEZ:-}" ] || exit 1
-if [ -n "${PODS_TEST_MONITOR:-}" ]; then printf 'as 1 "or_patterns"\n'; else printf 'as 0\n'; fi
-STUB
-cat > stubs/gtk-update-icon-cache <<'STUB'
-#!/bin/sh
-printf '%s\n' "gtk-update-icon-cache $*" >> "$TEST_COMMANDS"
-STUB
-cat > stubs/sleep <<'STUB'
-#!/bin/sh
-exit 0
-STUB
-cat > stubs/id <<STUB
-#!/bin/sh
-if [ "\$1" = -u ] && [ -n "\${PODS_TEST_ROOT:-}" ]; then printf '0\n'; else exec $real_id "\$@"; fi
-STUB
-cat > stubs/ln <<STUB
-#!/bin/sh
-# Makes the link, then fails as a run stopped right after it would.
-$real_ln "\$@" || exit
-[ -z "\${PODS_TEST_STOP_AFTER_LINK:-}" ]
-STUB
-cat > stubs/flock <<STUB
-#!/bin/sh
-if [ -n "\${PODS_TEST_LOCK_FAIL:-}" ]; then exit 1; fi
-exec $real_flock "\$@"
-STUB
-chmod 0755 -- stubs/*
+# shellcheck source=tests/packaging/setup-user-stubs.sh
+source "$root/tests/packaging/setup-user-stubs.sh"
 
 new_home() {
     case_dir="$fixture/$1"
@@ -165,7 +43,7 @@ new_home() {
     export TEST_COMMANDS="$case_dir/commands.log"
     : > "$TEST_COMMANDS"
     unset PODS_TEST_DEAD PODS_TEST_SHELL_AWAY PODS_TEST_MONITOR PODS_TEST_ROOT PODS_TEST_RELOAD_FAIL PODS_TEST_STOP_FAIL \
-        PODS_TEST_STOP_AFTER_LINK PODS_TEST_LOCK_FAIL PODS_TEST_NO_BLUEZ
+        PODS_TEST_STOP_AFTER_LINK PODS_TEST_LOCK_FAIL PODS_TEST_NO_BLUEZ PODS_TEST_SHELL_HANG PODS_TEST_SLOW_DEAD
     units="$XDG_RUNTIME_DIR/units"
     omarchy_dir="$HOME/.config/omarchy"
     plugin_link="$omarchy_dir/plugins/superwhisper.pods"
@@ -404,6 +282,32 @@ show_state 'after, shell back'
 [[ ! -e $pending && $(calls 'omarchy-shell shell putBarWidget superwhisper.pods {}') == 2 ]]
 [[ $(calls 'systemctl --user restart podsd.service') == 0 ]]
 second_run_changes_nothing
+
+printf '%s\n' 'Case: hung Omarchy commands and a slow dead daemon end inside the unit budget'
+new_home shell-hang
+mkdir -p -- "$legacy_link"
+export PODS_TEST_SHELL_HANG=1 PODS_TEST_SLOW_DEAD=1
+# pods-setup.service budgets 71 s of waits, so a run past this bound has lost a timeout or a deadline.
+run_bound_s=75
+if "$real_timeout" "$run_bound_s" "$setup_user" > "$fixture/result.log" 2>&1; then status=0; else status=$?; fi
+[[ $status == 1 ]]
+grep -Fq 'podsd.service did not answer' "$fixture/result.log"
+grep -Fq 'could not disable io.github.thisisgm.omapods' "$fixture/result.log"
+grep -Fq 'the Omarchy shell did not rescan its plugins' "$fixture/result.log"
+grep -Fq 'the bar widget will be placed the next time setup-user runs' "$fixture/result.log"
+[[ ! -e $legacy_link && -f $pending && -f $units/podsd.service.active ]]
+# Every attempt lasts at least 5 s or 1 s, so the 35 s and 25 s budgets stop far short of the 150 and 50 tries.
+placements=$(calls 'omarchy-shell shell putBarWidget superwhisper.pods {}')
+health_checks=$(calls 'pods status')
+((placements >= 1 && placements <= 6 && health_checks >= 1 && health_checks <= 25))
+for command in 'omarchy plugin disable io.github.thisisgm.omapods' 'omarchy-shell -q shell rescanPlugins' \
+    'omarchy-shell shell putBarWidget superwhisper.pods {}'; do
+    attempts=$(calls "$command")
+    if ((attempts == 0)) || [[ $(calls "timeout --kill-after=2 5 $command") != "$attempts" ]]; then
+        printf 'expected timeout --kill-after=2 5 on every %s call\n' "$command" >&2
+        exit 1
+    fi
+done
 
 printf '%s\n' 'Case: no Omarchy directory and a daemon that never answers'
 new_home dead

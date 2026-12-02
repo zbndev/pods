@@ -11,12 +11,15 @@ use pods_samples::MODEL_NUMBER;
 
 use super::audio::{FakeAudio, Recorder as Listed, RecorderId};
 use super::pipewire::{node_name, record, start, wait_node};
-use super::recording::frames_at;
+use super::recording::{JudgedCapture, frames_at};
 use super::rig::{Device, Rig};
 use super::uplink::{read_up_to_now, rig_with_audio, starts, stops, wait_mic};
 use super::{HANG_LIMIT, wait_for};
 
 pub(crate) const CAPTURE: Listed = Listed::Named("superwhisper-capture");
+pub(crate) const GRAPH_RATE: u32 = 48_000;
+pub(crate) const RECORDER_QUANTUM: u32 = GRAPH_RATE / (1_000 / pods_mic::FRAME_MS);
+pub(crate) const SERVER_MIN_QUANTUM: u32 = pods_pwrig::MIN_QUANTUM;
 pub(crate) const HOST_STOP: u8 = STOP_REASON_HOST;
 pub(crate) const LEFT: &str = "dictation: stop sent (left)";
 pub(crate) const NO_RECORDER: &str = "mic: recorders (dictation 0, other 0)";
@@ -26,22 +29,22 @@ pub(crate) struct Fixture {
     pub(crate) device: Device,
     pub(crate) audio: Rc<FakeAudio>,
     pub(crate) server: Server,
+    pub(crate) min_quantum: u32,
 }
 
 impl Fixture {
     pub(crate) fn new() -> Self {
-        Self::with_server(start)
+        Self::with_server(start, SERVER_MIN_QUANTUM)
     }
 
     pub(crate) fn with_recorder_quantum() -> Self {
-        const GRAPH_RATE: u32 = 48_000;
-        const RECORDER_QUANTUM: u32 = GRAPH_RATE / (1_000 / pods_mic::FRAME_MS);
-        Self::with_server(|rig| {
-            Server::start_with_quantum(&rig.session().runtime_dir(), RECORDER_QUANTUM)
-        })
+        Self::with_server(
+            |rig| Server::start_with_quantum(&rig.session().runtime_dir(), RECORDER_QUANTUM),
+            RECORDER_QUANTUM,
+        )
     }
 
-    fn with_server(start: impl FnOnce(&Rig) -> Server) -> Self {
+    fn with_server(start: impl FnOnce(&Rig) -> Server, min_quantum: u32) -> Self {
         let (rig, device, audio) = rig_with_audio("auto", &[MODEL_NUMBER], SinkState::Running);
         device.pods.doap().table(Table::Observed);
         audio.add_source(&node_name());
@@ -58,6 +61,7 @@ impl Fixture {
             device,
             audio,
             server,
+            min_quantum,
         }
     }
 
@@ -69,13 +73,8 @@ impl Fixture {
         record(&self.rig, &self.server, "dictation.wav")
     }
 
-    /// A second recorder of the daemon's node: the daemon gives both the same buffers, so only a cycle one of them lost sets them apart.
-    pub(crate) fn witness(&self) -> Recorder<'_> {
-        let source = node_name();
-        let file = self.rig.session().dir.path().join("witness.wav");
-        let witness = Recorder::witness(&self.server, &source, &file);
-        self.server.link(&source, witness.node());
-        witness
+    pub(crate) fn judged_capture(&self) -> JudgedCapture<'_> {
+        judged_capture(&self.rig, &self.server, self.min_quantum)
     }
 
     pub(crate) fn call(&self) -> Recorder<'_> {
@@ -133,6 +132,32 @@ impl Fixture {
     pub(crate) fn finish(self) {
         self.rig.finish();
     }
+}
+
+pub(crate) fn judged_capture<'server>(
+    rig: &Rig,
+    server: &'server Server,
+    min_quantum: u32,
+) -> JudgedCapture<'server> {
+    let source = node_name();
+    let dir = rig.session().dir.path();
+    let capture = Recorder::superwhisper(server, &source, &dir.join("dictation.wav"));
+    let witness = Recorder::witness(server, &source, &dir.join("witness.wav"));
+    server.link_pair(&source, capture.node(), witness.node());
+    JudgedCapture::new(capture, witness, min_quantum)
+}
+
+pub(crate) fn relink_judged_capture<'server>(
+    rig: &Rig,
+    server: &'server Server,
+    capture: Recorder<'server>,
+    min_quantum: u32,
+) -> JudgedCapture<'server> {
+    let source = node_name();
+    let file = rig.session().dir.path().join("witness.wav");
+    let witness = Recorder::witness(server, &source, &file);
+    server.link_pair(&source, capture.node(), witness.node());
+    JudgedCapture::new(capture, witness, min_quantum)
 }
 
 // Sample input: `dictation: opening 115 ms behind, caught up after 1180 ms`.

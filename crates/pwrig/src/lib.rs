@@ -32,7 +32,7 @@ use rustix::process::{Pid, Signal, kill_process};
 
 pub use library::states_latency;
 pub use recorder::{LONGEST_RECORDING, Recorder};
-pub use server::{DRIVER_NODE, SOCKET, Server, environment, node_names, parse_dump};
+pub use server::{DRIVER_NODE, MIN_QUANTUM, SOCKET, Server, environment, node_names, parse_dump};
 pub use wav::write_wav;
 
 /// Every program the rig runs comes in this package, on Debian and on Ubuntu.

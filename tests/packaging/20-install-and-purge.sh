@@ -174,3 +174,41 @@ printf 'prefs\n' > "$fixture/outside-config/pods/prefs.json"
 env XDG_CONFIG_HOME="$fixture/outside-config" "$uninstall" --purge > result.log 2>&1
 [[ -f $fixture/outside-config/pods/prefs.json ]]
 remove_fixture_tree "$fixture/outside-config"
+
+printf '%s\n' 'Testing that PATH cleanup needs no cmp and keeps files with extra newlines or NULs'
+remove_fixture_file "$XDG_CONFIG_HOME/fish/conf.d/pods.fish"
+"$install" --binary "$fixture/pods-good"
+mkdir -- no-cmp
+printf '#!/bin/sh\nprintf "cmp was called\\n" >&2\nexit 127\n' > no-cmp/cmp
+chmod 0755 -- no-cmp/cmp
+printf '\n' >> "$XDG_CONFIG_HOME/environment.d/60-pods-path.conf"
+printf '\0' >> "$XDG_CONFIG_HOME/fish/conf.d/pods.fish"
+PATH="$fixture/no-cmp:$PATH" "$uninstall" > result.log 2>&1
+if grep -Fq 'cmp was called' result.log; then exit 1; fi
+[[ -f $XDG_CONFIG_HOME/environment.d/60-pods-path.conf && -f $XDG_CONFIG_HOME/fish/conf.d/pods.fish ]]
+if grep -Fqx -- "$marker" "$HOME/.bashrc"; then exit 1; fi
+remove_fixture_file "$XDG_CONFIG_HOME/environment.d/60-pods-path.conf"
+remove_fixture_file "$XDG_CONFIG_HOME/fish/conf.d/pods.fish"
+"$install" --binary "$fixture/pods-good"
+PATH="$fixture/no-cmp:$PATH" "$uninstall" > result.log 2>&1
+if grep -Fq 'cmp was called' result.log; then exit 1; fi
+[[ ! -e $XDG_CONFIG_HOME/environment.d/60-pods-path.conf && ! -e $XDG_CONFIG_HOME/fish/conf.d/pods.fish ]]
+
+printf '%s\n' 'Testing that uninstall leaves rc files with only partial Pods blocks unchanged'
+mv -- "$HOME/.bashrc" "$fixture/saved.bashrc"
+mv -- "$HOME/.zshrc" "$fixture/saved.zshrc"
+# shellcheck disable=SC2016 # the rc file's own text, written literally
+export_line='export PATH="$HOME/.local/bin:$PATH"'
+close_line='# <<< Pods: pods on PATH <<<'
+printf '%s\nexport KEEP=1\n%s\n%s\n%s\n%s\n%s\nexport KEEP=1\n%s' "$marker" "$marker" "$marker" "$close_line" "$export_line" "$close_line" "$marker" > "$HOME/.bashrc"
+printf '%s\n%s\nexport KEEP=1\n%s\n%s\n%s\n%s\n%s\n%s\n%s' "$marker" "$export_line" "$marker" "$export_line" "$marker" "$export_line" "$export_line" "$marker" "$export_line" > "$HOME/.zshrc"
+cp -- "$HOME/.bashrc" "$fixture/partial.bashrc"
+cp -- "$HOME/.zshrc" "$fixture/partial.zshrc"
+PATH="$fixture/no-cmp:$PATH" "$uninstall" > result.log 2>&1
+if grep -Fq 'cmp was called' result.log; then exit 1; fi
+cmp -- "$fixture/partial.bashrc" "$HOME/.bashrc"
+cmp -- "$fixture/partial.zshrc" "$HOME/.zshrc"
+mv -f -- "$fixture/saved.bashrc" "$HOME/.bashrc"
+mv -f -- "$fixture/saved.zshrc" "$HOME/.zshrc"
+remove_fixture_file "$fixture/partial.bashrc"
+remove_fixture_file "$fixture/partial.zshrc"

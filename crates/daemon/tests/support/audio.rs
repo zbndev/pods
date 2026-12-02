@@ -20,7 +20,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::support::audio::protocol::{
-    ChannelVolume, CommandTag, Props, SinkState, SubscriptionMask, Volume,
+    ChannelVolume, CommandTag, Props, SinkState, SubscriptionEventFacility, SubscriptionEventType,
+    SubscriptionMask, Volume,
 };
 use pods_core::policy::audio::AUDIO_CALL_TIMEOUT_MS;
 use rustix::net::{self, Shutdown};
@@ -192,6 +193,16 @@ impl FakeAudio {
 
     pub(crate) fn set_default_sink(&self, name: &str) {
         self.change(|state| state.set_default_sink(name));
+    }
+
+    pub(crate) fn announce_client_change(&self) {
+        self.change(|state| {
+            state.announce(
+                SubscriptionEventFacility::Client,
+                SubscriptionEventType::Changed,
+                None,
+            );
+        });
     }
 
     pub(crate) fn announce_server_change(&self) {

@@ -24,6 +24,10 @@ const CONFIG_HOME_VAR: &str = "XDG_CONFIG_HOME";
 const HOME_VAR: &str = "HOME";
 
 fn main() -> ExitCode {
+    if let Err(error) = pods_sys::signal::unblock_stop_signals() {
+        daemon::log(&format!("cannot unblock the stop signals: {error}"));
+        return ExitCode::FAILURE;
+    }
     let mut command_line = env::args_os();
     let argv0 = command_line.next().unwrap_or_default();
     let args: Vec<OsString> = command_line.collect();

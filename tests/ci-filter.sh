@@ -29,8 +29,8 @@ step_indent='        '
 run_line='        run: |'
 script_indent='          '
 missing_commit=0000000000000000000000000000000000000001
-output_names=(rust pw_ffi pw_sanitize plugin packaging licenses slow home_manager)
-expected_apt_installs=5
+output_names=(rust pw_ffi pw_sanitize plugin packaging licenses slow home_manager user_unit)
+expected_apt_installs=6
 apt_helper=$root/packaging/ci/apt-install.sh
 
 fail() {
@@ -209,6 +209,35 @@ for path in flake.nix flake.lock packaging/nix/home-manager.nix packaging/nix/pa
     run_filter pull_request "$base" "$head"
     [[ $status -eq 0 ]] || { cat step.log >&2; fail "the step failed for $path"; }
     expect_output home_manager=true
+done
+
+printf '%s\n' 'Testing a change to each path that starts the user-unit job'
+for path in packaging/systemd/podsd.service packaging/package/podsd.service packaging/package/pods-setup.service \
+    packaging/install.sh packaging/uninstall.sh packaging/common.sh packaging/dependencies.sh \
+    packaging/ci/apt-install.sh packaging/ci/user-unit-start.sh tests/user-unit-start.sh .github/workflows/ci.yml \
+    crates/daemon/src/main.rs Cargo.toml Cargo.lock rust-toolchain.toml .cargo/config.toml; do
+    head=$(commit_change "user-unit-${path//[\/.]/-}" "$path")
+    run_filter pull_request "$base" "$head"
+    [[ $status -eq 0 ]] || { cat step.log >&2; fail "the step failed for $path"; }
+    expect_output user_unit=true
+done
+
+printf '%s\n' 'Testing changes that must not start the user-unit job'
+for path in packaging/icons/pods-pro-symbolic.svg packaging/omarchy/pods/PKGBUILD tests/apt-install.sh; do
+    head=$(commit_change "no-user-unit-${path//[\/.]/-}" "$path")
+    run_filter pull_request "$base" "$head"
+    [[ $status -eq 0 ]] || { cat step.log >&2; fail "the step failed for $path"; }
+    expect_output user_unit=false
+done
+
+printf '%s\n' 'Testing a change to the user-unit helper or its test starts packaging without rust'
+for path in packaging/ci/user-unit-start.sh tests/user-unit-start.sh; do
+    head=$(commit_change "user-unit-packaging-${path//[\/.]/-}" "$path")
+    run_filter pull_request "$base" "$head"
+    [[ $status -eq 0 ]] || { cat step.log >&2; fail "the step failed for $path"; }
+    expect_output packaging=true
+    expect_output user_unit=true
+    expect_output rust=false
 done
 
 printf '%s\n' 'Testing a push, which runs every check'

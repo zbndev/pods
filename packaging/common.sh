@@ -159,7 +159,10 @@ readonly path_env='PATH=${HOME}/.local/bin:${PATH}'
 readonly path_fish='fish_add_path "$HOME/.local/bin"'
 
 path_file() {
-    printf '%s\n' "$path_open" "$2" "$path_close" | cmp -s - "$1"
+    local actual='' expected="$path_open"$'\n'"$2"$'\n'"$path_close"$'\n'
+    [[ -f $1 && -r $1 ]] || return 1
+    # read -d '' returns 0 on a NUL byte or at -n and 1 at EOF, so only an exact NUL-free file matches.
+    ! IFS= read -r -d '' -n "$((${#expected} + 1))" actual < "$1" && [[ $actual == "$expected" ]]
 }
 
 write_path_file() {
@@ -174,13 +177,16 @@ write_path_file() {
 
 # Sample input: a shell rc file containing the exact three-line Pods block.
 remove_rc_block() {
-    local file=$1 line pending=0 scratch
+    local file=$1 line pending=0 removed=0 scratch
     [[ -f $file ]] && grep -Fqx -- "$path_open" "$file" || return 0
     scratch=$(mktemp "$XDG_RUNTIME_DIR/pods-path.XXXXXX") || return 1
     while IFS= read -r line || [[ -n $line ]]; do
         if ((pending == 2)); then
             pending=0
-            [[ $line == "$path_close" ]] && continue
+            if [[ $line == "$path_close" ]]; then
+                removed=1
+                continue
+            fi
             printf '%s\n' "$path_open" "$path_export"
         elif ((pending == 1)); then
             if [[ $line == "$path_export" ]]; then
@@ -198,7 +204,7 @@ remove_rc_block() {
     done < "$file" > "$scratch"
     if ((pending >= 1)); then printf '%s\n' "$path_open" >> "$scratch"; fi
     if ((pending == 2)); then printf '%s\n' "$path_export" >> "$scratch"; fi
-    if ! cmp -s -- "$scratch" "$file"; then
+    if ((removed)); then
         cat -- "$scratch" > "$file" || printf 'pods: could not update %s\n' "$file" >&2
     fi
     rm -f -- "$scratch"

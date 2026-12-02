@@ -22,16 +22,12 @@ ProtectHome=read-only
 ReadWritePaths=%t
 PrivateTmp=yes
 NoNewPrivileges=yes
-CapabilityBoundingSet=
 RestrictSUIDSGID=yes
 RestrictNamespaces=yes
 LockPersonality=yes
 SystemCallArchitectures=native
 ProtectKernelTunables=yes
-ProtectKernelModules=yes
-ProtectKernelLogs=yes
 ProtectControlGroups=yes
-ProtectClock=yes
 ProtectHostname=yes
 # BlueZ takes AF_BLUETOOTH, everything else is a local socket.
 RestrictAddressFamilies=AF_UNIX AF_BLUETOOTH

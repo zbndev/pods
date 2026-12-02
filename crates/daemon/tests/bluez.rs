@@ -30,8 +30,10 @@ mod tests {
     use zbus::message::Type;
     use zbus::{Connection, MessageStream, OwnedObjectPath, OwnedVariant, Variant};
 
-    use super::support::bluez::{AAP_UUID, DEVICE_INTERFACE, FakeBluez};
-    use super::support::bus::{in_time, start_bus};
+    use super::support::bluez::{
+        AAP_UUID, Call, DEVICE_INTERFACE, DeviceMethod, DevicePath, FakeBluez,
+    };
+    use super::support::bus::{Listener, in_time, start_bus};
     use super::support::rig::{
         DIAL_WAIT, REAL_TIME_SLACK, Rig, SIGNAL_SLACK, connected, test_address,
     };
@@ -188,6 +190,51 @@ mod tests {
         wait_within("the fake to notice its bus closed", HANG_LIMIT, || {
             bluez.stopped_serving().then_some(())
         });
+        bluez.finish();
+    }
+
+    #[test]
+    fn a_connect_to_a_connected_device_emits_no_connected_signal() {
+        let session = Session::new();
+        let bus = start_bus(&session, "system");
+        let mut bluez = FakeBluez::start(&bus.address, true);
+        bluez.on_call(|bluez, call| {
+            if call.method == DeviceMethod::Connect {
+                bluez.set(
+                    &DevicePath(call.object.clone()),
+                    "Connected",
+                    OwnedVariant::from(true),
+                );
+            }
+        });
+        let adapter = bluez.add_adapter();
+        let first = bluez.add_device(&adapter, test_address(1), &[AAP_UUID], true);
+        let second = bluez.add_device(&adapter, test_address(2), &[AAP_UUID], false);
+        let mut changes = Listener::subscribe(&bus.address, DEVICE_CHANGES);
+        bluez.call_device(&first, "Connect");
+        // The single reactions thread drains calls in order, so `second`'s signal is a barrier behind `first`.
+        bluez.call_device(&second, "Connect");
+        let message = changes.next();
+        assert_eq!(message.header().path().unwrap().as_str(), second.0);
+        let (interface, values, _): (String, HashMap<String, OwnedVariant>, Vec<String>) =
+            message.body().deserialize().unwrap();
+        assert_eq!(interface, DEVICE_INTERFACE);
+        assert!(bool::try_from(&values["Connected"]).unwrap());
+        assert_eq!(
+            bluez.calls(),
+            [
+                Call {
+                    object: first.0,
+                    method: DeviceMethod::Connect,
+                    argument: None,
+                },
+                Call {
+                    object: second.0,
+                    method: DeviceMethod::Connect,
+                    argument: None,
+                },
+            ]
+        );
         bluez.finish();
     }
 

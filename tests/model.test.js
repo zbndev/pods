@@ -31,6 +31,18 @@ Deno.test("Omarchy plugin model and contrast", () => {
   check("live supportsNoiseOff is honoured", good.supportsNoiseOff, false)
   check("live noiseMode", good.noiseMode, 1)
 
+  const v1Line = Deno.readTextFileSync(new URL("../crates/core/tests/fixtures/status-v1.0.0.json", import.meta.url))
+  const v1 = Model.parseStatus(v1Line)
+  check("v1.0.0 line parses", v1.ok, true)
+  check("v1.0.0 line has no error", v1.lastError, "")
+  check("v1.0.0 schema", v1.schemaVersion, 1)
+  check("v1.0.0 current daemon", v1.daemonCurrent, true)
+  check("v1.0.0 advert intake", v1.advertIntake, "paused")
+  check("v1.0.0 device name", v1.deviceName, "AirPods Pro")
+  check("v1.0.0 case battery", v1.caseBattery, { level: 50, charging: false })
+  check("v1.0.0 microphone", v1.mic, "idle")
+  check("v1.0.0 dictation", v1.micDictation, "off")
+
   // The panel reads at most one byte past the cap, so a longer line means an oversized file.
   const huge = Model.parseStatus('{"schema_version":1,"pad":"' + "x".repeat(Model.MAX_STATUS_BYTES) + '"}')
   check("oversized line is refused", huge.ok, false)

@@ -41,6 +41,11 @@ filter = '''
 (binary_id(=pods::dictation) & test(=tests::dictation_opening::dictation_regression::late_anchor_keeps_the_last_word_at_the_tail_deadline)) |
 (binary_id(=pods::dictation) & test(=tests::dictation_opening::dictation_regression::stalled_reader_keeps_the_quiet_opening_word)) |
 (binary_id(=pods::dictation) & test(=tests::short_dictation_with_leading_silence_keeps_first_and_last_word)) |
+(binary_id(=pods::dictation) & test(=tests::continuous_speech_short_dictation_catches_up_and_keeps_tail_mark)) |
+(binary_id(=pods::dictation) & test(=tests::dictation_opening::a_reconnected_recorder_keeps_its_opening_after_a_stray_uplink_sdu)) |
+(binary_id(=pods::dictation) & test(=tests::dictation_opening::burst_only_short_dictation_plays_the_burst_when_flushed_at_stop)) |
+(binary_id(=pods::dictation) & test(=tests::dictation_opening::two_dictations_keep_their_pre_roll_while_the_source_stays_running)) |
+(binary_id(=pods::dictation) & test(=tests::dictation_held_list::a_call_after_dictation_routes_from_its_delayed_list)) |
 (binary_id(=pods-pw::source) & test(ratio_is_followed))
 '''
 success-output = 'final'

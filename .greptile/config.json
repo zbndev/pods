@@ -1,4 +1,10 @@
 {
+  "context": {
+    "repos": [
+      "omacom/omarchy",
+      "omacom/omarchy-pkgs"
+    ]
+  },
   "autoReview": [
     "open",
     "push"
@@ -127,6 +133,41 @@
         "tests/**"
       ],
       "severity": "medium"
+    },
+    {
+      "id": "compositor-no-blocking-reload",
+      "rule": "Omarchy Quickshell, GNOME Shell 46-51 and KDE Plasma 6 load the Pods UI on their main thread at login and on shell reload. The Omarchy pacman hook runs package-user-setup during upgrades, and setup-user configures the user session. Flag synchronous waits, blocking file, D-Bus or subprocess I/O, and blocking loops in compositor-loaded QML or JavaScript. Follow callbacks and setup helpers that run during reload or session startup. Flag a path that can block either when podsd or its IPC stalls, including a child that holds an inherited pipe descriptor open or inherits a signal mask that prevents it from exiting. Flag removal or gating of an existing fallback that keeps startup or reload responsive unless the newly staged or generated file explicitly opts in to its replacement at run time. Pure config data, declarative bindings and asynchronous launches that do not wait are fine.",
+      "scope": [
+        "*.qml",
+        "*.js",
+        "packaging/gnome-extension/**",
+        "packaging/plasma-widget/**",
+        "packaging/omarchy/**",
+        "packaging/package/**"
+      ],
+      "severity": "high"
+    },
+    {
+      "id": "mixed-version-upgrade-safety",
+      "rule": "Omarchy's pacman -Syu can replace /usr/bin/pods, and Nix can switch the installed binary, without running packaging/install.sh. Files under ~/.config/pods/, ~/.local/state/pods/ and ~/.config/omarchy/plugins/ can stay at an earlier version until per-user setup or daemon startup updates them. A running shell can keep older QML or JavaScript loaded against the new binary, and a newer desktop surface can meet an older daemon. Flag a new binary, client or desktop surface that depends on a new field, schema version, IPC command, D-Bus property or method, systemd unit line, or state, preferences or keys file format without staying safe with untouched files from earlier releases, including skipped releases, or without a test that runs the new binary against the old files. Check both directions when an IPC contract changes. Keep an existing compatibility fallback until the newly staged or generated file explicitly signals that its replacement is armed.",
+      "scope": [
+        "crates/core/src/**",
+        "crates/daemon/src/**",
+        "*.qml",
+        "*.js",
+        "manifest.json",
+        "packaging/**"
+      ],
+      "severity": "high"
+    },
+    {
+      "id": "install-and-upgrade-always-finish",
+      "rule": "The setup command, installers, uninstaller, pacman hook, per-user setup, dependency helper and Omarchy recipe run on machines with user edits, symlinks, missing optional tools, non-Omarchy distros, headless sessions or no Bluetooth adapter, and skipped releases. Follow every non-zero path under set -euo pipefail or set -eu and flag any path that breaks a healthy machine: (1) overwriting or deleting user-owned config, systemd units, PATH entries or plugin files without checking ownership or keeping a backup; (2) failing when an optional tool, compositor, Bluetooth adapter or systemd session is absent and setup can skip that step; (3) changing bundle layout, VERSION, licenses/, package/, plugin/ or Omarchy hook or unit wiring in a way that breaks the pkgbuilds/pods recipe in omacom/omarchy-pkgs or its tests. Before reporting an Omarchy recipe mismatch, check omacom/omarchy-pkgs when available and cite the path.",
+      "scope": [
+        "setup",
+        "packaging/**"
+      ],
+      "severity": "high"
     },
     {
       "id": "house-text",

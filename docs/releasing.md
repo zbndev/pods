@@ -58,16 +58,51 @@ prerelease, and the first public tag is `v1.0.0`.
    `main` for the exact commit whose CI you checked. Copy its numeric run ID.
    The recipe check needs rootless Podman, network access to the Arch and
    Omarchy mirrors, and Omarchy's package repository checked out as
-   `../omarchy-pkgs`. Keep the same shell for the tag step, and proceed after
-   the recipe check passes.
+   `../omarchy-pkgs`, which the first command brings up to date. It checks
+   for upstream recipe drift, uses `vercmp` to
+   reject candidates older than live `omarchy/pods`, and verifies an in-place
+   upgrade on each of `stable`, `rc`, and `edge`. Keep the same shell for
+   step 4 and the tag step, and proceed after the recipe check passes.
 
    ```sh
-   printf 'Release workflow run ID: '
-   read -r release_run_id &&
+   git -C ../omarchy-pkgs pull --ff-only &&
+       printf 'Release workflow run ID: ' &&
+       read -r release_run_id &&
        release_commit=$(gh run view "$release_run_id" --repo superultrainc/pods --json headSha --jq .headSha) &&
        release_artifacts=$(mktemp -d) &&
        gh run download "$release_run_id" --repo superultrainc/pods --name pods-x86_64 --dir "$release_artifacts" &&
-       packaging/ci/omarchy-recipe-check.sh "$release_artifacts/pods-linux-x86_64-1.0.0.tar.zst" ../omarchy-pkgs
+       packaging/ci/omarchy-recipe-check.sh "$release_artifacts"/pods-linux-x86_64-*.tar.zst ../omarchy-pkgs
+   ```
+
+4. Check mixed-version compatibility for `pacman -Syu`; the first release has
+   no previous one and skips this step. Work in the step 3 shell, on an
+   Omarchy desktop that runs the previous release from `omarchy/pods`, with
+   the AirPods connected and the bar widget showing. Note what
+   `pods-ctl status` and the widget show. Then save the state folder, stop the
+   packaged daemon and run the candidate in its place on the previous
+   release's untouched `~/.local/state/pods/{settings,keys,case}.json` files.
+
+   ```sh
+   candidate=$(mktemp -d) &&
+       state=${XDG_STATE_HOME:-$HOME/.local/state}/pods &&
+       cp -a -- "$state" "$candidate/state" &&
+       tar -xf "$release_artifacts"/pods-linux-x86_64-*.tar.zst -C "$candidate" &&
+       systemctl --user stop podsd.service &&
+       "$candidate"/pods-linux-x86_64-*/bin/pods daemon
+   ```
+
+   The daemon must print no line that starts with `prefs:`, `keys:` or
+   `case:`, since each one reports trouble with those files. In a second
+   terminal, the installed `pods-ctl status` and the widget must show the same
+   settings, battery and case as before, and a listening mode change and a
+   setting change made from the widget must both take effect. Stop the
+   candidate with Ctrl-C, then move the state it leaves aside, put the saved
+   state back and restart the packaged daemon.
+
+   ```sh
+   mv -- "$state" "$candidate/state-after-run" &&
+       cp -a -- "$candidate/state" "$state" &&
+       systemctl --user start podsd.service
    ```
 
 ## Push the tag
@@ -128,11 +163,11 @@ Repeat the last two lines for `aarch64`.
 
 ## How the Omarchy package follows
 
-After `v1.0.0` is public, submit the initial `pods` recipe to Omarchy by
-following the submission steps:
+The `pods` recipe is live in `omacom/omarchy-pkgs` under `pkgbuilds/pods`.
+For recipe changes, follow
 [Submitting to Omarchy](../packaging/omarchy/pods/README.md#submitting-to-omarchy).
 
-Once the recipe lands, its watch holds stable releases for 24 hours after
+The recipe's watch holds stable releases for 24 hours after
 publication and skips drafts and prereleases. Omarchy proposes a bump for a
 newer eligible version and auto-merges when its build checks pass. The fast
 ring publishes the package to edge, rc and stable. Omarchy machines get it with

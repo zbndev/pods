@@ -30,7 +30,7 @@ mod tests {
     use super::support::rig::{Device, REAL_TIME_SLACK, Rig, assert_gap, not_before};
     use super::support::settings::set;
     use super::support::uplink::{
-        EXIT_BEFORE_RESTORE_LINE, MIC_EXIT, START_ANSWER, STOP_ANSWER, assert_hold,
+        EXIT_BEFORE_RESTORE_LINE, MIC_EXIT, START_ANSWER, STOP_ANSWER, TRY_SPACING, assert_hold,
         assert_no_sink_call, link, link_heard, mic, move_sink, put_in, read_up_to_now, rig_with,
         rig_with_audio, set_off_unworn, starts, stops, take_out, wait_mic, wait_restore,
         wait_starts, wait_stop,
@@ -355,12 +355,9 @@ mod tests {
         rig.term();
         let status = rig.exited(MIC_EXIT.saturating_add(REAL_TIME_SLACK));
         assert!(status.success(), "{status}");
-        assert_gap(
-            "the exit after the START",
-            start,
-            Instant::now(),
-            &not_before(START_ANSWER),
-        );
+        // `start` is stamped after the deadline starts, so the lower bound carries the slack.
+        let window = TRY_SPACING..=START_ANSWER.saturating_add(REAL_TIME_SLACK);
+        assert_gap("the exit after the START", start, Instant::now(), &window);
         assert!(stops(&device).is_empty(), "{:?}", device.pods.heard());
         assert_eq!(starts(&device).len(), 1, "{:?}", device.pods.heard());
         audio.assert_only_reads();

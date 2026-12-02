@@ -36,6 +36,7 @@ mod tests {
     use serde_json::{Value, json};
     use zbus::OwnedVariant;
 
+    pub(super) use super::support::advert::{CASE_AT, NO_CASE_PAYLOAD as LOW_CASE_PAYLOAD};
     use super::support::advert::{CHARGING, HEADER, PAYLOAD, RANDOM, keyed, keys, ours};
     use super::support::bluez::monitor::{LATE_BY, Registered, manager_call, registration};
     use super::support::bluez::{Call, DeviceMethod};
@@ -50,9 +51,6 @@ mod tests {
     pub(super) const LOW_CASE_HEADER: [u8; HEADER_LEN] = [
         0x07, 0x19, 0x01, 0x27, 0x20, 0x62, 0x88, 0x01, 0x00, 0x00, 0x04,
     ];
-    /// `PAYLOAD` with the case unknown, so the case reads only from `LOW_CASE_HEADER`'s nibble.
-    pub(super) const LOW_CASE_PAYLOAD: [u8; SEALED_LEN] =
-        [0x00, 0xd0, 0x3c, 0x7f, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     /// The primary byte of 75 percent and charging.
     const PRIMARY_75_CHARGING: u8 = 0xcb;
     const PRIMARY_AT: usize = 1;
@@ -64,8 +62,6 @@ mod tests {
     const PAST_FULL: u8 = 101;
     /// The decrypted case byte of 50 percent and not charging.
     const CASE_50: u8 = 0x32;
-    /// The header byte of the case's tenths and charging flag.
-    pub(super) const CASE_AT: usize = 7;
     /// The case charging at the unknown 15 tenths, so the case comes from the decrypted payload instead.
     const CASE_UNKNOWN: u8 = 0x4f;
     const OTHER_IDENTITY: [u8; 16] = [0x11; 16];

@@ -27,55 +27,22 @@ mod tests {
         CAPTURE, Fixture, HOST_STOP, NO_RECORDER, opening, ready_to_read, status, uplink,
     };
     use super::support::pipewire::{node_name, record, wait_node};
-    use super::support::recording::{assert_sounds, counts_after_leaving, pace};
+    use super::support::recording::{
+        CaptureError, OPENING_RATIO, assert_sounds, counts_after_leaving, pace, retry_rig_miss,
+    };
     use super::support::uplink::{assert_no_sink_call, move_sink, read_up_to_now};
     use super::support::{HANG_LIMIT, pause, wait_for};
 
     const MAX_TAIL: Duration = Duration::from_millis(100);
     const MARK_FRAMES: u32 = 3;
     const MARK_LENGTH: Duration = FRAME.saturating_mul(MARK_FRAMES);
-    const FAST_RATIO: f64 = 1.10;
-
-    fn assert_marks(samples: &[i16], count: usize, length: Duration, opening: (u32, Option<u32>)) {
-        use super::support::recording::{dictation_marks, frames};
-
-        const ANALYSIS_SLACK: Duration = Duration::from_millis(5);
-        let marks = dictation_marks(samples);
-        assert_eq!(
-            marks.len(),
-            count,
-            "detected marks: {marks:?}, {} samples, opening {opening:?}",
-            samples.len()
-        );
-        let minimum = frames(length.div_f64(FAST_RATIO).saturating_sub(ANALYSIS_SLACK));
-        for mark in marks {
-            assert!(
-                mark.len() >= minimum,
-                "mark was cut: {mark:?}, at least {minimum} samples required, opening {opening:?}"
-            );
-        }
-    }
 
     #[test]
-    #[expect(
-        clippy::print_stderr,
-        reason = "nextest captures the evidence for the retry"
-    )]
     fn short_dictation_with_leading_silence_keeps_first_and_last_word() {
-        const MAX_ATTEMPTS: usize = 2;
-        for attempt in 1..=MAX_ATTEMPTS {
-            let Some(detail) = short_dictation_rig_miss() else {
-                return;
-            };
-            assert!(attempt < MAX_ATTEMPTS, "attempt {attempt}: {detail}");
-            eprintln!("attempt {attempt}: {detail}; retrying on a fresh fixture");
-        }
+        retry_rig_miss(short_dictation);
     }
 
-    /// Runs the case once, and gives the rig miss instead of a verdict when its two recorders heard the words apart.
-    fn short_dictation_rig_miss() -> Option<String> {
-        use super::support::recording::{counts_after_leaving, frames, recorders_disagree};
-
+    fn short_dictation() -> Option<CaptureError> {
         const SILENT_FRAMES: u32 = 10;
         const SPOKEN_FRAMES: u32 = 25;
         const ONSET_IN_BURST: u32 = 1;
@@ -87,8 +54,13 @@ mod tests {
         doap.silent(SILENT_FRAMES);
         doap.mark(MARK_FRAMES);
         // Both recorders link before the list, so no link lands inside the steps timed from the mode.
-        let witness = fixture.witness();
-        let recorder = fixture.capture();
+        let recorder = fixture.judged_capture();
+        if doap.mode_seen() {
+            let error = recorder.setup_race("dictation mode set before capture was listed");
+            fixture.no_uplink();
+            fixture.finish();
+            return Some(error);
+        }
         fixture.list(CAPTURE);
         wait_for("dictation mode set", || doap.mode_seen().then_some(()));
         let mode = Instant::now();
@@ -99,46 +71,52 @@ mod tests {
 
         let last_mark = FRAME.saturating_mul(SILENT_FRAMES + SPOKEN_FRAMES - MARK_FRAMES);
         pause(last_mark.saturating_sub(mode.elapsed()));
-        let played = [&recorder, &witness].map(|heard| {
-            usize::try_from(heard.frames_on_disk())
-                .unwrap()
-                .saturating_add(frames(MARK_LENGTH.saturating_add(MAX_TAIL)))
-        });
         doap.mark(MARK_FRAMES);
-        pause(MARK_LENGTH.saturating_add(MAX_TAIL));
-        // A stalled graph hands the last word over late, so its window is also counted in frames each recorder got.
-        recorder.wait_frames(played[0], HANG_LIMIT);
-        witness.wait_frames(played[1], HANG_LIMIT);
-        let samples = recorder.finish();
-        let witnessed = witness.finish();
+        recorder.wait_more(MARK_LENGTH.saturating_add(MAX_TAIL));
+        let lengths = [MARK_LENGTH; 2];
+        let stopped = recorder.stop();
         fixture.stopped(1);
-        assert_eq!(counts_after_leaving(&fixture.rig).underruns, 0);
+        let counts = counts_after_leaving(&fixture.rig);
+        assert_eq!(counts.underruns, 0, "{counts:?}");
+        let log = fixture.rig.daemon().log();
         let timing = opening(&mut fixture);
+        let recording = match stopped.judge(&lengths, counts, &log) {
+            Ok(recording) => recording,
+            Err(error) => {
+                fixture.no_uplink();
+                fixture.finish();
+                return Some(error);
+            }
+        };
+        let delivery = recording.delivery().describe();
         let (behind, _) = timing;
         assert!(
             Duration::from_millis(u64::from(behind)) <= TRIMMED_OPENING_LIMIT,
-            "{behind} ms"
+            "{behind} ms ({delivery})"
         );
         fixture.no_uplink();
-        if let Some(detail) = recorders_disagree(&samples, &witnessed) {
-            fixture.finish();
-            return Some(detail);
-        }
-        assert_marks(&samples, 2, MARK_LENGTH, timing);
         fixture.finish();
         None
     }
 
     #[test]
     fn continuous_speech_short_dictation_catches_up_and_keeps_tail_mark() {
-        use super::support::recording::counts_after_leaving;
+        retry_rig_miss(continuous_speech_short_dictation);
+    }
 
+    fn continuous_speech_short_dictation() -> Option<CaptureError> {
         const SPEECH: Duration = Duration::from_secs(2);
         const CATCH_UP_SLACK: Duration = FRAME.saturating_mul(6);
         let mut fixture = Fixture::with_recorder_quantum();
         let doap = fixture.device.pods.doap();
+        let recorder = fixture.judged_capture();
+        if doap.mode_seen() {
+            let error = recorder.setup_race("dictation mode set before capture was listed");
+            fixture.no_uplink();
+            fixture.finish();
+            return Some(error);
+        }
         fixture.list(CAPTURE);
-        let recorder = fixture.capture();
         wait_for("dictation mode set", || doap.mode_seen().then_some(()));
         let mode = Instant::now();
         fixture.streaming(1);
@@ -148,29 +126,43 @@ mod tests {
                 .saturating_sub(mode.elapsed()),
         );
         doap.mark(MARK_FRAMES);
-        pause(MARK_LENGTH.saturating_add(MAX_TAIL));
-        let samples = recorder.finish();
+        recorder.wait_more(MARK_LENGTH.saturating_add(MAX_TAIL));
+        let lengths = [MARK_LENGTH];
+        let stopped = recorder.stop();
         fixture.stopped(1);
-        assert_eq!(counts_after_leaving(&fixture.rig).underruns, 0);
+        let counts = counts_after_leaving(&fixture.rig);
+        assert_eq!(counts.underruns, 0, "{counts:?}");
+        let log = fixture.rig.daemon().log();
         let timing = opening(&mut fixture);
-        assert_marks(&samples, 1, MARK_LENGTH, timing);
+        let recording = match stopped.judge(&lengths, counts, &log) {
+            Ok(recording) => recording,
+            Err(error) => {
+                fixture.no_uplink();
+                fixture.finish();
+                return Some(error);
+            }
+        };
+        let delivery = recording.delivery().describe();
         let (behind, caught_up) = timing;
-        let fastest = Duration::from_millis(u64::from(behind)).div_f64(FAST_RATIO - 1.0);
+        let fastest = Duration::from_millis(u64::from(behind)).div_f64(OPENING_RATIO - 1.0);
         assert!(
             fastest > CATCH_UP_SLACK,
-            "{behind} ms behind is too close to measure a catch-up"
+            "{behind} ms behind is too close to measure a catch-up ({delivery})"
         );
         let floor = fastest.saturating_sub(CATCH_UP_SLACK);
         let limit = fastest.saturating_add(CATCH_UP_SLACK);
-        let caught_up = caught_up.expect("the reader was still catching up at the tail");
+        let Some(caught_up) = caught_up else {
+            panic!("the reader was still catching up at the tail ({delivery})");
+        };
         assert!(
             (floor..=limit).contains(&Duration::from_millis(u64::from(caught_up))),
-            "{behind} ms behind caught up in {caught_up} ms (expected {}..{} ms)",
+            "{behind} ms behind caught up in {caught_up} ms (expected {}..{} ms, {delivery})",
             floor.as_millis(),
             limit.as_millis()
         );
         fixture.no_uplink();
         fixture.finish();
+        None
     }
 
     #[test]
@@ -431,52 +423,6 @@ mod tests {
         assert!(!dictation_marks(&samples).is_empty(), "missing DoAP audio");
         assert_eq!(doap.starts(), 1);
         assert_eq!(starts(&fixture.device).len(), 1);
-        fixture.finish();
-    }
-
-    #[test]
-    fn a_call_after_dictation_routes_from_its_delayed_list() {
-        let mut fixture = Fixture::new();
-        let log_path = fixture.rig.daemon().log.clone();
-        let log = || fs::read_to_string(&log_path).unwrap();
-        let listed = fixture.list(CAPTURE);
-        fixture
-            .rig
-            .wait_logged("mic: recorders (dictation 1, other 0)");
-        let recorder = fixture.capture();
-        fixture.streaming(1);
-
-        fixture.audio.hold_replies(true);
-        fixture.audio.remove_recorder(listed);
-        drop(recorder.finish());
-        fixture.stopped(1);
-        fixture.list(Listed::Program);
-        let call = fixture.call();
-        wait_for(
-            "the second recorder to link before its list arrives",
-            || {
-                (log()
-                    .lines()
-                    .filter(|line| *line == "mic: recorder linked")
-                    .count()
-                    == 2)
-                    .then_some(())
-            },
-        );
-        fixture.audio.hold_replies(false);
-
-        let route = wait_for("the second recording's route", || {
-            log()
-                .lines()
-                .filter(|line| line.starts_with("mic: route "))
-                .nth(1)
-                .map(str::to_owned)
-        });
-        assert_eq!(route, "mic: route uplink (1 recorders)");
-        uplink(&fixture);
-        assert_eq!(fixture.device.pods.doap().starts(), 1);
-        assert_eq!(fixture.mode_writes(), 1);
-        drop(call.finish());
         fixture.finish();
     }
 

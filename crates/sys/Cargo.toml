@@ -1,6 +1,6 @@
 [package]
 name = "pods-sys"
-description = "The fenced crate: Bluetooth sockets the standard library cannot open"
+description = "Linux Bluetooth sockets and process signal-mask helpers"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -7,7 +7,7 @@ usage() {
 Usage: packaging/ci/omarchy-recipe-check.sh BUNDLE.tar.zst OMARCHY_PKGS_CHECKOUT
 
   BUNDLE.tar.zst          an x86_64 bundle from packaging/package.sh or the Release workflow
-  OMARCHY_PKGS_CHECKOUT   a checkout of Omarchy's package repository; only helpers/fast-ring-check.sh is used
+  OMARCHY_PKGS_CHECKOUT   Omarchy's package repository, for the fast-ring helper and recipe drift check
 
 Needs rootless podman and network access to the Arch and Omarchy mirrors. A person runs it before a tag.
 corner: x86_64 only, because no aarch64 container runs on the machines that run this check.
@@ -36,6 +36,51 @@ finish() {
     fi
 }
 trap finish EXIT
+
+# Sample lines dropped: pkgver=1.0.0, pkgrel=1, and sha256sums_x86_64=('abc' followed by a line 'def').
+recipe_wiring() {
+    local line in_sums=0
+    while IFS= read -r line || [[ -n $line ]]; do
+        if ((in_sums)); then
+            if [[ $line == *')'* ]]; then in_sums=0; fi
+            continue
+        fi
+        case $line in
+            pkgver=* | pkgrel=* | '# sha256sums,'*) continue ;;
+            sha256sums=\(* | sha256sums_*=\(*)
+                if [[ $line != *')'* ]]; then in_sums=1; fi
+                continue
+                ;;
+        esac
+        printf '%s\n' "$line"
+    done < "$1"
+}
+
+# check_recipe_drift <checkout>: only a stub checkout with no pkgbuilds folder skips the check.
+check_recipe_drift() {
+    local upstream=$1/pkgbuilds/pods file local_wiring upstream_wiring
+    if [[ ! -e $1/pkgbuilds ]]; then
+        printf 'SKIP recipe drift check: no %s\n' "$1/pkgbuilds"
+        return
+    fi
+    if [[ ! -d $upstream ]]; then
+        printf 'recipe drift: no pods recipe folder at %s; update the Omarchy package checkout\n' "$upstream" >&2
+        return 1
+    fi
+    for file in package-user-setup 90-pods-user-setup.hook test.sh; do
+        if ! cmp -s -- "$recipe/$file" "$upstream/$file"; then
+            printf 'recipe drift: %s differs between %s and %s\n' "$file" "$recipe" "$upstream" >&2
+            return 1
+        fi
+    done
+    local_wiring=$(recipe_wiring "$recipe/PKGBUILD")
+    upstream_wiring=$(recipe_wiring "$upstream/PKGBUILD")
+    if [[ $local_wiring != "$upstream_wiring" ]]; then
+        printf 'recipe drift: PKGBUILD wiring differs between %s and %s\n' "$recipe" "$upstream" >&2
+        return 1
+    fi
+    printf 'PASS %s: %s\n' "$step" "$upstream"
+}
 
 # The functions below run inside the containers, sent as text by declare -f.
 
@@ -158,16 +203,69 @@ expect_stop_in_prepare() {
     grep -F -e "$2" -e 'A failure occurred in prepare()' "$log"
 }
 
+bootstrap_omarchy_keyring() {
+    local server=$1
+    # Only the HTTPS keyring bootstrap uses this config, so it cannot relax Arch's normal signature policy.
+    printf '[options]\nArchitecture = auto\n\n[omarchy]\nSigLevel = Never\nServer = %s\n' "$server" > /tmp/omarchy-keyring.conf &&
+        pacman-key --init &&
+        pacman --config /tmp/omarchy-keyring.conf -Sy --needed --noconfirm --noscriptlet omarchy/omarchy-keyring &&
+        pacman-key --populate archlinux omarchy
+}
+
 # check_steps <channel> <version> <pkgrel> <package file>: install and inspect in a fresh container, the scratch folder read-only.
 check_steps() {
     set -euo pipefail
-    local channel=$1 version=$2 pkgrel=$3 package=/scratch/out/$4 output
+    local channel=$1 version=$2 pkgrel=$3 package=/scratch/out/$4 output live_version comparison siglevel
+    local server="https://pkgs.omarchy.org/$channel/x86_64"
     step="Point pacman at $channel"
     trap 'status=$?; ((status == 0)) || printf "FAIL %s (exit %s)\n" "$step" "$status" >&2' EXIT
-    if ! bash /opr-helpers/fast-ring-check.sh prepare "$channel" x86_64 --no-omarchy > /tmp/prepare.log 2>&1; then
-        tail -n 20 /tmp/prepare.log >&2
+    if ! bootstrap_omarchy_keyring "$server" > /tmp/keyring.log 2>&1; then
+        cat /tmp/keyring.log >&2
+        printf 'keyring: Omarchy keyring bootstrap failed on %s\n' "$channel" >&2
         return 1
     fi
+    bash /opr-helpers/fast-ring-check.sh prepare "$channel" x86_64
+    # Sample output: PackageRequired, PackageTrustedOnly, DatabaseOptional, DatabaseTrustedOnly, one per line.
+    siglevel=$(pacman-conf --repo=omarchy SigLevel | tr '\n' ' ')
+    if [[ " $siglevel " != *" PackageRequired "* || " $siglevel " != *" PackageTrustedOnly "* ]]; then
+        printf 'pacman-conf: omarchy SigLevel on %s lacks PackageRequired or PackageTrustedOnly: %s\n' "$channel" "$siglevel" >&2
+        return 1
+    fi
+    printf 'PASS %s: Omarchy SigLevel = %s\n' "$step" "${siglevel% }"
+
+    step="Compare the candidate with live omarchy/pods on $channel"
+    if ! output=$(pacman -Si omarchy/pods); then
+        printf 'pacman: could not query live omarchy/pods on %s\n' "$channel" >&2
+        return 1
+    fi
+    # Sample line: Version         : 1.0.0-1
+    live_version=$(sed -n 's/^Version[[:space:]]*:[[:space:]]*//p' <<< "$output")
+    if [[ -z $live_version || $live_version == *[[:space:]]* ]]; then
+        printf 'pacman: expected one live omarchy/pods version on %s, got %q\n' "$channel" "$live_version" >&2
+        return 1
+    fi
+    comparison=$(vercmp "$version-$pkgrel" "$live_version")
+    case $comparison in
+        0|1) ;;
+        -1)
+            printf 'vercmp: candidate %s is older than live omarchy/pods %s on %s\n' "$version-$pkgrel" "$live_version" "$channel" >&2
+            return 1
+            ;;
+        *)
+            printf 'vercmp: unexpected result %q comparing %s with %s on %s\n' "$comparison" "$version-$pkgrel" "$live_version" "$channel" >&2
+            return 1
+            ;;
+    esac
+    printf 'PASS %s: vercmp %s %s = %s\n' "$step" "$version-$pkgrel" "$live_version" "$comparison"
+
+    step="Install live omarchy/pods on $channel"
+    # pods ships no install scriptlet, and fast-ring-check.sh check installs with --noscriptlet too.
+    pacman -S --noconfirm --noscriptlet omarchy/pods
+    output=$(pacman -Q pods)
+    [[ $output == "pods $live_version" ]] || { printf 'pacman: expected live pods %s on %s, installed %s\n' "$live_version" "$channel" "$output" >&2; return 1; }
+    printf 'PASS %s: %s\n' "$step" "$output"
+
+    step="Install the inspector's binutils on $channel"
     # The inspector runs readelf on every installed file, and the base image does not carry it.
     if ! pacman -S --needed --noconfirm binutils > /tmp/binutils.log 2>&1; then
         tail -n 20 /tmp/binutils.log >&2
@@ -185,7 +283,8 @@ check_steps() {
     fi
     output=$(pacman -Q pods)
     [[ $output == "pods $version-$pkgrel" ]] || { printf 'pacman: installed %s\n' "$output" >&2; return 1; }
-    printf 'PASS %s: inspector result empty; %s\n' "$step" "$(pacman -Q glibc libpipewire pipewire-pulse bluez | tr '\n' ' ')"
+    printf 'PASS %s: upgraded %s -> %s on %s; inspector result empty; %s\n' \
+        "$step" "$live_version" "$version-$pkgrel" "$channel" "$(pacman -Q glibc libpipewire pipewire-pulse bluez | tr '\n' ' ')"
 
     step="ldd -r /usr/bin/pods on $channel"
     if ! ldd -r /usr/bin/pods > /tmp/ldd.log 2>&1; then
@@ -217,7 +316,7 @@ check_steps() {
 run_container() {
     local mode=$1 entry=$2 script
     shift 2
-    script="$(declare -f build_steps stage_recipe generate_checksums expect_stop_in_prepare check_steps)"$'\n'"$entry"' "$@"'
+    script="$(declare -f build_steps stage_recipe generate_checksums expect_stop_in_prepare bootstrap_omarchy_keyring check_steps)"$'\n'"$entry"' "$@"'
     podman --default-mounts-file=/dev/null run --rm --http-proxy=false --security-opt=no-new-privileges --user 0 \
         --volume "$scratch:/scratch:$mode" --volume "$helpers:/opr-helpers:ro" \
         --entrypoint /usr/bin/env "$image" -i PATH=/usr/bin:/bin HOME=/root LC_ALL=C \
@@ -246,6 +345,9 @@ if ((${#pkgrel_lines[@]} != 1)) || [[ ! ${pkgrel_lines[0]} =~ ^pkgrel=[0-9]+$ ]]
 fi
 pkgrel=${pkgrel_lines[0]#pkgrel=}
 printf 'PASS %s: %s, %s\n' "$step" "$bundle" "$helpers"
+
+step='Check upstream recipe drift'
+check_recipe_drift "$2"
 
 step='Make the scratch folder'
 scratch_parent=$(realpath -e -- "${TMPDIR:-/tmp}")
@@ -282,4 +384,4 @@ for channel in "${channels[@]}"; do
     run_container ro check_steps "$channel" "$version" "$pkgrel" "$package"
 done
 step=''
-printf 'PASS the recipe builds, refuses a bad signature and installs cleanly on %s\n' "${channels[*]}"
+printf 'PASS the recipe builds, refuses a bad signature and upgrades in place on %s\n' "${channels[*]}"

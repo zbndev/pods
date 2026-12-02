@@ -1,6 +1,6 @@
 //! The document's tables against `INTROSPECTED`, which the snapshot test pins to the interface.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use pods_core::command::CommandError;
 use pods_core::settings;
@@ -148,20 +148,28 @@ fn the_mic_row_names_every_word_the_mic_property_can_carry() {
     for (index, code) in codes.into_iter().enumerate() {
         assert!(!codes[..index].contains(&code), "{code:?}");
     }
-    let rows = table("## Properties");
-    let row = rows
-        .iter()
-        .find(|row| row.first().map(String::as_str) == Some("Mic"))
+    // Sample input: `| `Mic` | `s` | ...: `off`, `idle`, ... or `library_error`. |`.
+    let row = API_DOCUMENT
+        .lines()
+        .find(|line| line.starts_with("| `Mic` |"))
         .expect("docs/dbus-api.md has a `Mic` row");
-    let description = row.last().expect("the `Mic` row has cells");
-    let words: Vec<&str> = description
-        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-        .collect();
-    for code in codes {
-        assert!(
-            words.contains(&code.word()),
-            "the `Mic` row omits `{}`",
-            code.word()
-        );
-    }
+    let description = row
+        .trim_matches('|')
+        .split('|')
+        .nth(2)
+        .expect("the `Mic` row has three cells");
+    let (_, list) = description
+        .split_once(':')
+        .expect("the `Mic` row lists its values after a colon");
+    let parts: Vec<&str> = list.split('`').collect();
+    assert_eq!(parts.len() % 2, 1, "unclosed backtick in the `Mic` row");
+    let listed: Vec<&str> = parts.into_iter().skip(1).step_by(2).collect();
+    let documented: BTreeSet<&str> = listed.iter().copied().collect();
+    assert_eq!(
+        documented.len(),
+        listed.len(),
+        "a `Mic` word is listed twice: {listed:?}"
+    );
+    let expected: BTreeSet<&str> = codes.into_iter().map(MicCode::word).collect();
+    assert_eq!(documented, expected);
 }

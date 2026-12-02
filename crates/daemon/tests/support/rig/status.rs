@@ -54,7 +54,7 @@ impl Rig {
         })
     }
 
-    /// Waits for `up`, for a refresh after a sink came and went (asked only once the sink read at `up` was queued), then for the driver to apply it.
+    /// Waits for `up`, for the follower to finish every prior sink refresh (proven by a client event answered after them in socket order, unless the caller left a client refresh in flight, such as a restore's), then for the driver to apply it.
     pub(crate) fn wait_sink_told(&self) {
         self.wait_audio_server("up");
         let audio = self.audio.as_ref().expect("the fake audio server runs");
@@ -64,6 +64,13 @@ impl Rig {
         wait_for("a refresh after a sink came and went", || {
             audio.requests()[before..]
                 .contains(&AudioAsked::SinkList)
+                .then_some(())
+        });
+        let after_sink = audio.requests().len();
+        audio.announce_client_change();
+        wait_for("a client refresh after the sink refresh", || {
+            audio.requests()[after_sink..]
+                .contains(&AudioAsked::ClientList)
                 .then_some(())
         });
         self.wait_queued_inputs_applied();

@@ -2,30 +2,32 @@
 
 use std::f64::consts::{PI, SQRT_2, TAU};
 use std::ops::Range;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use pods_fake::uplink::{DEFAULT_LEVEL, MARK_LINE, PERIOD, TONE_LINE, Uplink};
 use pods_mic::decode::{Decoded, Decoder};
 use pods_mic::level::MIC_GAIN_DB;
-use pods_mic::{RATE_HZ, SAMPLES_PER_UNIT};
+use pods_mic::{CATCH_UP_BASE, CATCH_UP_FULL, OPENING_MAX_PPM, RATE_HZ, SAMPLES_PER_UNIT};
 use pods_pwrig::{Process, Recorder, Server, write_wav};
 use pods_samples::uplink::tone_unit;
 use serde_json::Value;
 
+use super::dictation::{GRAPH_RATE, RECORDER_QUANTUM, SERVER_MIN_QUANTUM};
 use super::rig::Rig;
-use super::{Daemon, wait_for};
+use super::{Daemon, HANG_LIMIT, wait_for};
 
 /// Superwhisper's recorder takes 16 kHz.
 pub(crate) const RECORDER_RATE: u32 = 16_000;
 /// The largest gap between two packets seen from real pods.
 pub(crate) const WORST_GAP: Duration = Duration::from_millis(72);
 /// A window short enough to place a marked packet within a few ms, long enough to tell two lines a kilohertz apart.
-const WINDOW: Duration = Duration::from_micros(2500);
+pub(crate) const WINDOW: Duration = Duration::from_micros(2500);
 /// Units decoded for the tone's own level: far more than the decoder's start.
 const OWN_UNITS: usize = 300;
 /// The decoder's start, left out of its own level.
 const OWN_SETTLE_UNITS: usize = 4;
 const MICROS_PER_SECOND: u64 = 1_000_000;
+const PARTS_PER_MILLION: f64 = 1e6;
 
 /// The node name the stock player takes.
 const PLAYER: &str = "pw-play";
@@ -67,7 +69,7 @@ pub(crate) fn span_at(frames: u64, rate: u32) -> Duration {
 }
 
 /// The counts the status folds at a phase change and when a recorder leaves.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Counts {
     pub(crate) underruns: u64,
     pub(crate) concealed: u64,
@@ -233,10 +235,9 @@ pub(crate) fn marked(samples: &[i16]) -> Vec<Range<usize>> {
 pub(crate) fn dictation_marks(samples: &[i16]) -> Vec<Range<usize>> {
     use pods_samples::opus::{MARK_HZ, TONE_DBFS, TONE_HZ};
 
-    const MAX_OPENING_RATIO: f64 = 1.10;
     let peak = 10_f64.powf(f64::from(TONE_DBFS) / 20.0) * gain();
     marked_at(samples, peak, |chunk| {
-        let power = |pitch| power_at(chunk, pitch).max(power_at(chunk, pitch * MAX_OPENING_RATIO));
+        let power = |pitch| power_at(chunk, pitch).max(power_at(chunk, pitch * OPENING_RATIO));
         (power(f64::from(MARK_HZ)), power(f64::from(TONE_HZ)))
     })
 }
@@ -275,8 +276,387 @@ fn power_at(samples: &[i16], hz: f64) -> f64 {
     last * last + before * before - coefficient * last * before
 }
 
-/// How far apart two recordings of one node may place a mark: two 2.5 ms analysis windows fit, one lost 20 ms graph cycle does not.
+/// How far apart two recordings of one node may place a mark: 10 ms covers two analysis grids, and a lost 512-frame cycle (170 samples) can read as 160 and pass.
 const SAME_PLACE: Duration = Duration::from_millis(10);
+#[expect(clippy::as_conversions, reason = "a const context has no `From`")]
+const MAX_RECOVERABLE_DEFICIT: f64 =
+    (CATCH_UP_FULL as f64 - CATCH_UP_BASE as f64) / CATCH_UP_BASE as f64;
+/// The recorder samples one graph cycle holds, rounded down and up; `PipeWire` rounds the minimum quantum down to a power of two (`clock.power-of-two-quantum`).
+#[expect(clippy::as_conversions, reason = "a const context has no `From`")]
+const fn one_quantum(min_quantum: u32) -> (usize, usize) {
+    let cycle = 2_usize.saturating_pow(min_quantum.ilog2());
+    let samples = cycle.saturating_mul(RECORDER_RATE as usize);
+    let rate = GRAPH_RATE as usize;
+    (samples.div_euclid(rate), samples.div_ceil(rate))
+}
+const _: () = assert!(matches!(one_quantum(RECORDER_QUANTUM), (170, 171)));
+const _: () = assert!(matches!(one_quantum(SERVER_MIN_QUANTUM), (682, 683)));
+const ROUTE_UNKNOWN_PREFIX: &str = "mic: route unknown after ";
+const PERCENT_SCALE: f64 = 100.0;
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct GraphDelivery {
+    pub(crate) capture: (usize, usize),
+    pub(crate) witness: (usize, usize),
+    pub(crate) min_quantum: u32,
+}
+
+impl GraphDelivery {
+    pub(crate) const FULL: Self = Self {
+        capture: (1, 1),
+        witness: (1, 1),
+        min_quantum: RECORDER_QUANTUM,
+    };
+
+    pub(crate) fn deficit(self) -> f64 {
+        let ratio = |(delivered, expected): (usize, usize)| {
+            if delivered >= expected {
+                return 0.0;
+            }
+            let missing = u32::try_from(expected.saturating_sub(delivered)).unwrap_or(u32::MAX);
+            f64::from(missing) / f64::from(u32::try_from(expected).unwrap_or(u32::MAX))
+        };
+        ratio(self.capture).min(ratio(self.witness))
+    }
+
+    /// A cycle the graph lost shows here as at least one quantum.
+    pub(crate) fn missing(self) -> usize {
+        let missing = |(delivered, expected): (usize, usize)| expected.saturating_sub(delivered);
+        missing(self.capture).min(missing(self.witness))
+    }
+
+    pub(crate) fn describe(self) -> String {
+        format!(
+            "graph deficit {:.2}% (capture {}/{}, witness {}/{})",
+            self.deficit() * PERCENT_SCALE,
+            self.capture.0,
+            self.capture.1,
+            self.witness.0,
+            self.witness.1
+        )
+    }
+}
+
+pub(crate) struct JudgedCapture<'server> {
+    capture: Recorder<'server>,
+    witness: Recorder<'server>,
+    linked: Instant,
+    capture_start: u64,
+    witness_start: u64,
+    paused: Duration,
+    min_quantum: u32,
+}
+
+#[derive(Debug)]
+pub(crate) struct StoppedCapture {
+    capture: Vec<i16>,
+    witness: Vec<i16>,
+    delivery: GraphDelivery,
+}
+
+#[derive(Debug)]
+pub(crate) struct VerifiedRecording {
+    samples: Vec<i16>,
+    marks: Vec<Range<usize>>,
+    delivery: GraphDelivery,
+}
+
+#[derive(Debug)]
+pub(crate) enum CaptureError {
+    RigMiss(String),
+    DaemonFault(String),
+}
+
+impl<'server> JudgedCapture<'server> {
+    pub(crate) fn new(
+        capture: Recorder<'server>,
+        witness: Recorder<'server>,
+        min_quantum: u32,
+    ) -> Self {
+        let linked = Instant::now();
+        let (capture_start, witness_start) = (capture.frames_on_disk(), witness.frames_on_disk());
+        Self {
+            capture,
+            witness,
+            linked,
+            capture_start,
+            witness_start,
+            paused: Duration::ZERO,
+            min_quantum,
+        }
+    }
+
+    pub(crate) fn capture_frames(&self) -> u64 {
+        self.capture.frames_on_disk()
+    }
+
+    pub(crate) fn record_pause(&mut self, span: Duration) {
+        self.paused = self.paused.saturating_add(span);
+    }
+
+    pub(crate) fn wait_more(&self, span: Duration) {
+        let recorders = [&self.capture, &self.witness];
+        let targets = recorders.map(|recorder| {
+            usize::try_from(recorder.frames_on_disk())
+                .unwrap()
+                .saturating_add(frames_at(span, recorder.rate()))
+        });
+        for (recorder, target) in recorders.into_iter().zip(targets) {
+            recorder.wait_frames(target, HANG_LIMIT);
+        }
+    }
+
+    pub(crate) fn stop(self) -> StoppedCapture {
+        let capture_wall = self.linked.elapsed().saturating_sub(self.paused);
+        let capture = self.capture.finish();
+        let witness_wall = self.linked.elapsed().saturating_sub(self.paused);
+        let witness = self.witness.finish();
+        let start = |frames: u64| usize::try_from(frames).unwrap_or(usize::MAX);
+        let delivery = GraphDelivery {
+            capture: (
+                capture.len().saturating_sub(start(self.capture_start)),
+                frames(capture_wall),
+            ),
+            witness: (
+                witness.len().saturating_sub(start(self.witness_start)),
+                frames(witness_wall),
+            ),
+            min_quantum: self.min_quantum,
+        };
+        StoppedCapture {
+            capture,
+            witness,
+            delivery,
+        }
+    }
+
+    pub(crate) fn setup_race(self, reason: &str) -> CaptureError {
+        self.timing_miss(&format!("setup race: {reason}"))
+    }
+
+    pub(crate) fn timing_miss(self, reason: &str) -> CaptureError {
+        let stopped = self.stop();
+        let (heard, witnessed) = (
+            dictation_marks(&stopped.capture),
+            dictation_marks(&stopped.witness),
+        );
+        CaptureError::RigMiss(format!(
+            "{reason}; {}; capture marks {heard:?} ({} samples), witness marks {witnessed:?} ({} samples)",
+            stopped.delivery.describe(),
+            stopped.capture.len(),
+            stopped.witness.len()
+        ))
+    }
+}
+
+impl StoppedCapture {
+    pub(crate) fn judge(
+        self,
+        lengths: &[Duration],
+        counts: Counts,
+        daemon_log: &str,
+    ) -> Result<VerifiedRecording, CaptureError> {
+        let marks = judge_capture(
+            &self.capture,
+            &self.witness,
+            lengths,
+            self.delivery,
+            counts,
+            daemon_log,
+        )?;
+        Ok(VerifiedRecording {
+            samples: self.capture,
+            marks,
+            delivery: self.delivery,
+        })
+    }
+}
+
+impl VerifiedRecording {
+    pub(crate) fn samples(&self) -> &[i16] {
+        &self.samples
+    }
+
+    pub(crate) fn delivery(&self) -> GraphDelivery {
+        self.delivery
+    }
+
+    pub(crate) fn marks(&self) -> &[Range<usize>] {
+        &self.marks
+    }
+}
+
+/// The fastest rate the reader plays an opening at.
+pub(crate) const OPENING_RATIO: f64 = 1.0 + OPENING_MAX_PPM / PARTS_PER_MILLION;
+
+fn mark_problem(marks: &[Range<usize>], lengths: &[Duration]) -> Option<String> {
+    const ANALYSIS_SLACK: Duration = Duration::from_millis(5);
+    if marks.len() != lengths.len() {
+        return Some(format!(
+            "expected {} marks, detected {}",
+            lengths.len(),
+            marks.len()
+        ));
+    }
+    marks.iter().zip(lengths).find_map(|(mark, length)| {
+        let minimum = frames(length.div_f64(OPENING_RATIO).saturating_sub(ANALYSIS_SLACK));
+        (mark.len() < minimum)
+            .then(|| format!("mark was cut: {mark:?}, at least {minimum} samples required"))
+    })
+}
+
+// Sample input: `mic: route unknown after 101 ms, dictation`.
+fn route_unknown_line(daemon_log: &str) -> Option<&str> {
+    daemon_log
+        .lines()
+        .find(|line| line.starts_with(ROUTE_UNKNOWN_PREFIX))
+}
+
+type MarkGap = (usize, usize, usize);
+
+fn bridge_one_quantum_gaps(
+    marks: &[Range<usize>],
+    (quantum_min, quantum_max): (usize, usize),
+) -> (Vec<Range<usize>>, Vec<MarkGap>) {
+    let window = frames(WINDOW);
+    let min_gap = quantum_min
+        .checked_div(window)
+        .unwrap_or(0)
+        .saturating_sub(1)
+        .saturating_mul(window);
+    let mut joined: Vec<Range<usize>> = Vec::new();
+    let mut gaps: Vec<MarkGap> = Vec::new();
+    for mark in marks {
+        let index = joined.len().saturating_sub(1);
+        match joined.last_mut() {
+            Some(last)
+                if (min_gap..=quantum_max).contains(&mark.start.saturating_sub(last.end)) =>
+            {
+                gaps.push((
+                    index,
+                    last.end.saturating_sub(last.start),
+                    mark.start.saturating_sub(last.end),
+                ));
+                last.end = mark.end;
+            }
+            _ => joined.push(mark.clone()),
+        }
+    }
+    (joined, gaps)
+}
+
+fn one_quantum_shared_gap(
+    heard: &[Range<usize>],
+    witnessed: &[Range<usize>],
+    lengths: &[Duration],
+    counts: Counts,
+    delivery: GraphDelivery,
+) -> Option<String> {
+    let quantum = one_quantum(delivery.min_quantum);
+    if counts != Counts::default() || delivery.missing() < quantum.0 {
+        return None;
+    }
+    let (joined_heard, heard_gaps) = bridge_one_quantum_gaps(heard, quantum);
+    let (joined_witnessed, witnessed_gaps) = bridge_one_quantum_gaps(witnessed, quantum);
+    // The caller judged both hearings cut, so with no gap the bridged marks are still cut.
+    let same = heard_gaps.len() == witnessed_gaps.len()
+        && heard_gaps
+            .iter()
+            .zip(&witnessed_gaps)
+            .all(|(&(cm, co, _), &(wm, wo, _))| cm == wm && co.abs_diff(wo) <= frames(SAME_PLACE));
+    (same
+        && mark_problem(&joined_heard, lengths).is_none()
+        && mark_problem(&joined_witnessed, lengths).is_none())
+    .then(|| {
+        format!(
+            "one-quantum shared graph gap (capture {heard_gaps:?}, witness {witnessed_gaps:?}, one quantum {}..={} samples)",
+            quantum.0,
+            quantum.1
+        )
+    })
+}
+
+pub(crate) fn judge_capture(
+    capture: &[i16],
+    witness: &[i16],
+    lengths: &[Duration],
+    delivery: GraphDelivery,
+    counts: Counts,
+    daemon_log: &str,
+) -> Result<Vec<Range<usize>>, CaptureError> {
+    let (heard, witnessed) = (dictation_marks(capture), dictation_marks(witness));
+    let evidence = || {
+        format!(
+            "{}; capture marks {heard:?} ({} samples), witness marks {witnessed:?} ({} samples)",
+            delivery.describe(),
+            capture.len(),
+            witness.len()
+        )
+    };
+    if let Some(line) = route_unknown_line(daemon_log) {
+        return Err(CaptureError::RigMiss(format!(
+            "setup race: daemon logged `{line}`; {}",
+            evidence()
+        )));
+    }
+    if delivery.deficit() > MAX_RECOVERABLE_DEFICIT {
+        return Err(CaptureError::RigMiss(format!(
+            "graph starved: deficit {:.2}% exceeds {:.1}%; {}",
+            delivery.deficit() * PERCENT_SCALE,
+            MAX_RECOVERABLE_DEFICIT * PERCENT_SCALE,
+            evidence()
+        )));
+    }
+    match (
+        mark_problem(&heard, lengths),
+        mark_problem(&witnessed, lengths),
+    ) {
+        (Some(cut), Some(other_cut)) => {
+            if let Some(gap) = one_quantum_shared_gap(&heard, &witnessed, lengths, counts, delivery)
+            {
+                return Err(CaptureError::RigMiss(format!("{gap}; {}", evidence())));
+            }
+            Err(CaptureError::DaemonFault(format!(
+                "both recorders failed: capture: {cut}; witness: {other_cut}; {}",
+                evidence()
+            )))
+        }
+        (Some(cut), None) => Err(CaptureError::RigMiss(format!(
+            "only capture failed: {cut}; {}",
+            evidence()
+        ))),
+        (None, Some(cut)) => Err(CaptureError::RigMiss(format!(
+            "only witness failed: {cut}; {}",
+            evidence()
+        ))),
+        (None, None) => match recorders_disagree(capture, witness) {
+            Some(detail) => Err(CaptureError::RigMiss(format!("{detail}; {}", evidence()))),
+            None => Ok(heard),
+        },
+    }
+}
+
+#[expect(
+    clippy::print_stderr,
+    reason = "the run records the evidence for the retry"
+)]
+pub(crate) fn retry_rig_miss(mut run: impl FnMut() -> Option<CaptureError>) {
+    const MAX_ATTEMPTS: usize = 2;
+    for attempt in 1..=MAX_ATTEMPTS {
+        match run() {
+            None => return,
+            Some(CaptureError::RigMiss(detail)) if attempt < MAX_ATTEMPTS => {
+                eprintln!("attempt {attempt}: rig miss: {detail}; retrying on a fresh fixture");
+            }
+            Some(CaptureError::RigMiss(detail)) => {
+                panic!("attempt {attempt}: the case did not run: {detail}");
+            }
+            Some(CaptureError::DaemonFault(detail)) => {
+                panic!("attempt {attempt}: {detail}");
+            }
+        }
+    }
+}
 
 /// The rig miss when two recorders of the daemon's node heard its marks apart, which only a cycle one of them lost can do.
 pub(crate) fn recorders_disagree(capture: &[i16], witness: &[i16]) -> Option<String> {

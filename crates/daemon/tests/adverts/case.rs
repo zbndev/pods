@@ -7,13 +7,13 @@ use pods_core::case_memory::{self, CaseMemory, RENEW_SECS, TTL_SECS};
 use pods_fake::Profile;
 use pods_proto::addr::BdAddr;
 use pods_proto::battery::Charge;
-use pods_samples::advert::{HEADER_LEN, SEALED_LEN};
+use pods_samples::advert::SEALED_LEN;
 use pods_samples::{CASE, Cell, LEFT};
 
-use super::support::advert::{HEADER, keyed, ours};
+use super::support::advert::{NO_CASE_PAYLOAD, NO_NIBBLE, keyed, nibble_header, ours};
 use super::support::rig::Rig;
 use super::support::{HANG_LIMIT, wait_for, wait_within};
-use super::tests::{CASE_AT, wait_intake};
+use super::tests::wait_intake;
 
 /// The case nibble of 80 percent and not charging.
 const NIBBLE_80: u8 = 0x08;
@@ -21,14 +21,9 @@ const NIBBLE_80: u8 = 0x08;
 const NIBBLE_90: u8 = 0x09;
 /// The case nibble of 80 percent and charging, which keeps a kept 83 and shows its charging flag.
 const NIBBLE_80_CHARGING: u8 = 0x48;
-/// The unknown 15 tenths, an advert with no case field.
-const NO_NIBBLE: u8 = 0x0f;
 /// Primary 80 charging, secondary 60, case 83 not charging.
 const EXACT_83_PAYLOAD: [u8; SEALED_LEN] =
     [0x00, 0xd0, 0x3c, 0x53, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-/// The same buds with the case unknown, as worn pods seal it.
-const NO_CASE_PAYLOAD: [u8; SEALED_LEN] =
-    [0x00, 0xd0, 0x3c, 0x7f, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 /// The case unknown again, with the primary bud at 75 and charging.
 const PRIMARY_75_NO_CASE_PAYLOAD: [u8; SEALED_LEN] =
     [0x00, 0xcb, 0x3c, 0x7f, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
@@ -57,12 +52,6 @@ const INSIDE_THE_HOUR_SECS: u64 = (WAITS_BEFORE_RESTORE + STATUS_READS_BEFORE_RE
 /// The longest wait for the seeded record to pass the hour, its margin and then the rig's usual limit.
 const PAST_THE_HOUR_LIMIT: Duration =
     Duration::from_secs(INSIDE_THE_HOUR_SECS).saturating_add(HANG_LIMIT);
-
-fn nibble_header(nibble: u8) -> [u8; HEADER_LEN] {
-    let mut header = HEADER;
-    header[CASE_AT] = nibble;
-    header
-}
 
 /// Keeps the exact 83 in `case.json`, then restarts the daemon with no advert on the air.
 fn restart_with_83_kept(rig: &mut Rig) {

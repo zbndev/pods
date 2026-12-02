@@ -30,8 +30,8 @@ const QUIET_PEAK: f32 = 0.005_623_413;
 const STEER_PPM_PER_MS: f64 = 200.0;
 /// Inaudible as pitch, and more than ten times the drift measured.
 const STEER_MAX_PPM: f64 = 2000.0;
-const CATCH_UP_BASE: u16 = 1_000;
-const CATCH_UP_FULL: u16 = 1_045;
+pub const CATCH_UP_BASE: u16 = 1_000;
+pub const CATCH_UP_FULL: u16 = 1_045;
 /// Close about 43 ms of missed playout per second of fast source audio.
 #[expect(clippy::as_conversions, reason = "a const context has no `From`")]
 const CATCH_UP_RATIO: f64 = CATCH_UP_FULL as f64 / CATCH_UP_BASE as f64;

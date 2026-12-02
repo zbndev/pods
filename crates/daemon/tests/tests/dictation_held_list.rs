@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use crate::support::audio::protocol::CommandTag;
+use pods_core::policy::route::ROUTE_WAIT_MS;
 
 use super::*;
 
@@ -15,6 +16,8 @@ const PLAYBACK_SPAN: Duration = Duration::from_secs(30);
 const GRAPH_RUNNING: Duration = Duration::from_millis(100);
 const DICTATION_LISTED: &str = "mic: recorders (dictation 1, other 0)";
 const CALL_LISTED: &str = "mic: recorders (dictation 0, other 1)";
+const DICTATION_ROUTE: &str = "mic: route dictation (1 recorders)";
+const CALL_ROUTE: &str = "mic: route uplink (1 recorders)";
 const SERVER_DOWN: &str = "audio: the audio server is down";
 const FIRST_TRY: &str = "dictation: start sent (try 1)";
 
@@ -58,6 +61,93 @@ fn deliver_the_late_list(fixture: &Fixture, log_path: &Path, reads: usize) {
     assert!(!log.contains(SERVER_DOWN), "the list was held too long");
 }
 
+// Sample input: `mic: route uplink (1 recorders)`.
+fn second_route(log: &str) -> Option<(usize, &str)> {
+    log.lines()
+        .enumerate()
+        .filter(|(_, line)| line.starts_with("mic: route "))
+        .nth(1)
+}
+
+#[test]
+fn a_call_after_dictation_routes_from_its_delayed_list() {
+    retry_rig_miss(call_after_dictation);
+}
+
+fn call_after_dictation() -> Option<CaptureError> {
+    let mut fixture = Fixture::new();
+    let log_path = fixture.rig.daemon().log.clone();
+    let log = || fs::read_to_string(&log_path).unwrap();
+    let listed = fixture.list(CAPTURE);
+    fixture.rig.wait_logged(DICTATION_LISTED);
+    let recorder = fixture.capture();
+    fixture.streaming(1);
+
+    fixture.audio.hold_replies(true);
+    fixture.audio.remove_recorder(listed);
+    drop(recorder.finish());
+    fixture.stopped(1);
+    fixture.list(Listed::Program);
+    let started = Instant::now();
+    let call = fixture.call();
+    let linked = wait_for(
+        "the second recorder to link before its list arrives",
+        || {
+            let snapshot = log();
+            (snapshot
+                .lines()
+                .filter(|line| *line == "mic: recorder linked")
+                .count()
+                == 2)
+                .then_some(snapshot)
+        },
+    );
+    let waited = started.elapsed();
+    if let Some((_, route)) = second_route(&linked) {
+        let detail = format!(
+            "read the link after {waited:?}: `{route}` already logged while `{CALL_LISTED}` was held"
+        );
+        // The daemon cannot reach the deadline before the call recorder is started.
+        let error = if waited < Duration::from_millis(ROUTE_WAIT_MS) {
+            CaptureError::DaemonFault(detail)
+        } else {
+            CaptureError::RigMiss(detail)
+        };
+        drop(call);
+        fixture.finish();
+        return Some(error);
+    }
+
+    fixture.audio.hold_replies(false);
+    let (route, route_before_list) = wait_for("the call route and recorder list", || {
+        let snapshot = log();
+        let (route_position, route) = second_route(&snapshot)?;
+        let list_position = snapshot.lines().position(|line| line == CALL_LISTED)?;
+        Some((route.to_owned(), route_position < list_position))
+    });
+    // A route decided from a fresh list is logged in the same step, before that list.
+    let error = if route == CALL_ROUTE && route_before_list {
+        uplink(&fixture);
+        assert_eq!(fixture.device.pods.doap().starts(), 1);
+        assert_eq!(fixture.mode_writes(), 1);
+        drop(call.finish());
+        None
+    } else {
+        let list_order = if route_before_list { "after" } else { "before" };
+        let detail = format!(
+            "read the link after {waited:?}: `{CALL_LISTED}` logged {list_order} `{route}`"
+        );
+        drop(call);
+        Some(if route == DICTATION_ROUTE && route_before_list {
+            CaptureError::RigMiss(detail)
+        } else {
+            CaptureError::DaemonFault(detail)
+        })
+    };
+    fixture.finish();
+    error
+}
+
 #[test]
 fn the_list_emptying_stops_a_dictation_on_its_held_list() {
     let mut fixture = Fixture::new();
@@ -97,7 +187,6 @@ fn the_list_emptying_stops_a_dictation_on_its_held_list() {
 
 #[test]
 fn the_list_emptying_ends_a_call_on_its_held_list() {
-    const ROUTE: &str = "mic: route uplink (1 recorders)";
     let mut fixture = Fixture::new();
     let log = fixture.rig.daemon().log.clone();
     let mut playback = pace(&fixture.rig, &fixture.server, PLAYBACK_SPAN);
@@ -112,7 +201,7 @@ fn the_list_emptying_ends_a_call_on_its_held_list() {
     // The stream stays listed while the source pauses, so the route waits out its deadline.
     let call = fixture.call();
     wait_for("the second recording's route", || {
-        (logged(&log, ROUTE) == 2).then_some(())
+        (logged(&log, CALL_ROUTE) == 2).then_some(())
     });
     wait_mic(&fixture.rig, "recording");
     assert_eq!(logged(&log, CALL_LISTED), 1);
@@ -136,7 +225,6 @@ fn the_list_emptying_ends_a_call_on_its_held_list() {
 
 #[test]
 fn a_late_empty_list_does_not_stop_the_next_dictation() {
-    const ROUTE: &str = "mic: route dictation (1 recorders)";
     let mut fixture = Fixture::new();
     let log = fixture.rig.daemon().log.clone();
     let listed = fixture.list(CAPTURE);
@@ -151,7 +239,7 @@ fn a_late_empty_list_does_not_stop_the_next_dictation() {
     fixture.list(CAPTURE);
     let recorder = fixture.capture();
     fixture.streaming(2);
-    assert_eq!(logged(&log, ROUTE), 2);
+    assert_eq!(logged(&log, DICTATION_ROUTE), 2);
     deliver_the_late_list(&fixture, &log, reads);
     assert_eq!(logged(&log, LEFT), 1, "the late list stopped the dictation");
     assert_eq!(logged(&log, NO_RECORDER), 0, "the late list was told");
@@ -168,7 +256,6 @@ fn a_late_empty_list_does_not_stop_the_next_dictation() {
 
 #[test]
 fn a_late_list_on_a_reopened_source_does_not_stop_the_next_dictation() {
-    const ROUTE: &str = "mic: route dictation (1 recorders)";
     let mut fixture = Fixture::new();
     let log = fixture.rig.daemon().log.clone();
     let listed = fixture.list(CAPTURE);
@@ -184,7 +271,7 @@ fn a_late_list_on_a_reopened_source_does_not_stop_the_next_dictation() {
     fixture.list(CAPTURE);
     let recorder = fixture.capture();
     fixture.streaming(2);
-    assert_eq!(logged(&log, ROUTE), 2);
+    assert_eq!(logged(&log, DICTATION_ROUTE), 2);
     deliver_the_late_list(&fixture, &log, reads);
     // The read after the source list is the first one counted on the new index.
     wait_for("the list read on the new index", || {
@@ -214,7 +301,6 @@ fn a_late_list_on_a_reopened_source_does_not_stop_the_next_dictation() {
 
 #[test]
 fn a_late_empty_list_does_not_end_the_next_call() {
-    const ROUTE: &str = "mic: route uplink (1 recorders)";
     let mut fixture = Fixture::new();
     let log = fixture.rig.daemon().log.clone();
     let listed = fixture.list(Listed::Program);
@@ -229,7 +315,7 @@ fn a_late_empty_list_does_not_end_the_next_call() {
     fixture.list(Listed::Program);
     let call = fixture.call();
     wait_for("the second recording's route", || {
-        (logged(&log, ROUTE) == 2).then_some(())
+        (logged(&log, CALL_ROUTE) == 2).then_some(())
     });
     wait_mic(&fixture.rig, "recording");
     deliver_the_late_list(&fixture, &log, reads);
@@ -240,7 +326,7 @@ fn a_late_empty_list_does_not_end_the_next_call() {
     drop(call.finish());
     wait_mic(&fixture.rig, "live");
     assert_eq!(logged(&log, SOURCE_LEFT), 2);
-    assert_eq!(logged(&log, ROUTE), 2);
+    assert_eq!(logged(&log, CALL_ROUTE), 2);
     assert_eq!(logged(&log, CALL_LISTED), 1);
     assert_eq!(fixture.device.pods.doap().starts(), 0);
     fixture.finish();

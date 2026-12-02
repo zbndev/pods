@@ -47,6 +47,10 @@ readonly -a icon_models=(buds pro max)
 readonly placement_tries=150 placement_interval_s=0.2
 readonly health_tries=50 health_interval_s=0.2
 readonly bluez_probe_timeout_s=2
+readonly shell_call_timeout_s=5 shell_call_kill_s=2
+readonly placement_budget_s=35 health_budget_s=25
+# A status check can take about 1.5 s, followed by a 0.2 s retry interval.
+readonly health_attempt_s=2
 app="$data_home/pods/app"
 user_bin="$HOME/.local/bin"
 status_icons="$data_home/icons/hicolor/scalable/status"
@@ -177,7 +181,8 @@ remove_home_icons() {
 
 retire_legacy_plugin() {
     exists "$legacy_link" || return 0
-    if ! command -v omarchy >/dev/null || ! omarchy plugin disable "$legacy_plugin" >/dev/null 2>&1; then
+    if ! command -v omarchy >/dev/null ||
+        ! timeout --kill-after="$shell_call_kill_s" "$shell_call_timeout_s" omarchy plugin disable "$legacy_plugin" >/dev/null 2>&1; then
         printf 'pods: could not disable %s; moving it aside\n' "$legacy_plugin" >&2
     fi
     if [[ -L $legacy_link ]]; then
@@ -234,15 +239,17 @@ start_daemon() {
 }
 
 place_widget() {
-    local try placement
+    local try placement deadline=$((SECONDS + placement_budget_s))
     if ((rescan)); then
-        omarchy-shell -q shell rescanPlugins || printf 'pods: the Omarchy shell did not rescan its plugins\n' >&2
+        timeout --kill-after="$shell_call_kill_s" "$shell_call_timeout_s" omarchy-shell -q shell rescanPlugins ||
+            printf 'pods: the Omarchy shell did not rescan its plugins\n' >&2
     fi
     if [[ ! -f $pending ]] || ! link_is "$plugin_link" "$packaged_plugin"; then return 0; fi
     # A marker that cannot be removed would place the widget again on every run.
     [[ -w ${pending%/*} ]] || fail "cannot update the widget marker: $pending"
-    for ((try = 0; try < placement_tries; try++)); do
-        placement=$(omarchy-shell shell putBarWidget superwhisper.pods '{}' 2>/dev/null) || placement=
+    for ((try = 0; try < placement_tries && SECONDS + shell_call_timeout_s + shell_call_kill_s < deadline; try++)); do
+        placement=$(timeout --kill-after="$shell_call_kill_s" "$shell_call_timeout_s" \
+            omarchy-shell shell putBarWidget superwhisper.pods '{}' 2>/dev/null) || placement=
         if [[ $placement == ok ]]; then
             unlink -- "$pending"
             return 0
@@ -272,8 +279,8 @@ healthy() {
 }
 
 wait_for_daemon() {
-    local try
-    for ((try = 0; try < health_tries; try++)); do
+    local try deadline=$((SECONDS + health_budget_s))
+    for ((try = 0; try < health_tries && SECONDS + health_attempt_s < deadline; try++)); do
         healthy && return 0
         sleep "$health_interval_s"
     done

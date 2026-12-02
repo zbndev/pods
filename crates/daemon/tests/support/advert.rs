@@ -12,6 +12,13 @@ pub(crate) const HEADER: [u8; HEADER_LEN] = [
 /// Primary 80 charging, secondary 60, case 70 charging as `HEADER` reads it, then twelve zero bytes.
 pub(crate) const PAYLOAD: [u8; SEALED_LEN] =
     [0x00, 0xd0, 0x3c, 0xc6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+/// The same buds with the case unknown, as worn pods seal it.
+pub(crate) const NO_CASE_PAYLOAD: [u8; SEALED_LEN] =
+    [0x00, 0xd0, 0x3c, 0x7f, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+/// The header byte of the case's tenths and charging flag.
+pub(crate) const CASE_AT: usize = 7;
+/// The unknown 15 tenths, an advert with no case field.
+pub(crate) const NO_NIBBLE: u8 = 0x0f;
 /// The level of the primary bud, or of a headset, in `PAYLOAD`.
 pub(crate) const PRIMARY_LEVEL: u8 = 80;
 /// The charging bit of a bud's battery byte.
@@ -29,6 +36,12 @@ pub(crate) fn keys(identity: [u8; 16]) -> Keys {
 
 pub(crate) fn ours(header: [u8; HEADER_LEN], payload: [u8; SEALED_LEN]) -> Advert {
     advert_of(header, payload, &keys(IDENTITY_KEY), RANDOM)
+}
+
+pub(crate) fn nibble_header(nibble: u8) -> [u8; HEADER_LEN] {
+    let mut header = HEADER;
+    header[CASE_AT] = nibble;
+    header
 }
 
 /// The rig with the keys stored and the manager served on its adapter; no daemon yet.

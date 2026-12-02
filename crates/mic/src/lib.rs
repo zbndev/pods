@@ -20,7 +20,10 @@ pub use dictation::{
     FRAME_MS, MAX_FRAMES_PER_NOTIFICATION, MAX_GAP_FRAMES, PREROLL_STAGE_FRAMES, STEADY_FRAMES,
 };
 use resample::Resampler;
-pub use ring::{OPENING_EXIT_MS, OPENING_MAX_PPM, OPENING_RAMP_QUANTA, Reader, Resync};
+pub use ring::{
+    CATCH_UP_BASE, CATCH_UP_FULL, OPENING_EXIT_MS, OPENING_MAX_PPM, OPENING_RAMP_QUANTA, Reader,
+    Resync,
+};
 use ring::{Path, Ring};
 
 /// The node's rate, the only one a reader or a source sees.
