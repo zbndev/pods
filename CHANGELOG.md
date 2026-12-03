@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.0.3] - 2026-12-03
+
+- Track `flake.lock` and build the Nix package, overlay, and Home Manager
+  module with the workspace's pinned Rust toolchain via `oxalica/rust-overlay`
+  so `nix run`, `nix build`, and read-only flake consumers work out of the
+  box (#105) (#104, @dastarruer).
+
+### Thanks
+
+Thanks to @dastarruer for reporting and diagnosing the Nix flake lockfile and
+Rust toolchain issue (#104).
+
 ## [1.0.2] - 2026-12-02
 
 - Keep install and uninstall cycles from adding blank lines to `~/.bashrc`

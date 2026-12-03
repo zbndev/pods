@@ -12,7 +12,7 @@
         "Id": "com.superwhisper.pods",
         "License": "MIT",
         "Name": "Pods",
-        "Version": "1.0.2",
+        "Version": "1.0.3",
         "Website": "https://github.com/superultrainc/pods"
     },
     "X-Plasma-API-Minimum-Version": "6.0",

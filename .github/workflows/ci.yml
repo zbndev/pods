@@ -82,7 +82,7 @@ jobs:
                 slow=true ;;
             esac
             case "$path" in
-              flake.nix|flake.lock|packaging/nix/*|Cargo.lock|crates/daemon/Cargo.toml|tests/home-manager.nix|tests/home-manager.sh|.github/workflows/ci.yml)
+              flake.nix|flake.lock|packaging/nix/*|packaging/icons/*|packaging/gnome-extension/*|packaging/plasma-widget/*|packaging/systemd/podsd.service|packaging/third-party-licenses.txt|Model.js|LICENSE|crates/*|.cargo/*|rust-toolchain.toml|Cargo.lock|Cargo.toml|tests/home-manager.nix|tests/home-manager.sh|.github/workflows/ci.yml)
                 home_manager=true ;;
             esac
             case "$path" in

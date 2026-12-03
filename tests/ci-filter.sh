@@ -210,12 +210,24 @@ for path in packaging/ci/apt-install.sh tests/apt-install.sh; do
 done
 
 printf '%s\n' 'Testing a change to each path that starts the Home Manager job'
-for path in flake.nix flake.lock packaging/nix/home-manager.nix packaging/nix/package.nix Cargo.lock crates/daemon/Cargo.toml \
-    tests/home-manager.nix tests/home-manager.sh .github/workflows/ci.yml; do
+for path in flake.nix flake.lock packaging/nix/home-manager.nix packaging/nix/package.nix \
+    packaging/icons/pods-pro-symbolic.svg packaging/gnome-extension/pods@superwhisper.com/extension.js \
+    packaging/plasma-widget/com.superwhisper.pods/metadata.json packaging/systemd/podsd.service \
+    packaging/third-party-licenses.txt Model.js LICENSE crates/daemon/src/main.rs crates/daemon/Cargo.toml \
+    .cargo/config.toml rust-toolchain.toml Cargo.lock Cargo.toml tests/home-manager.nix tests/home-manager.sh \
+    .github/workflows/ci.yml; do
     head=$(commit_change "home-manager-${path//[\/.]/-}" "$path")
     run_filter pull_request "$base" "$head"
     [[ $status -eq 0 ]] || { cat step.log >&2; fail "the step failed for $path"; }
     expect_output home_manager=true
+done
+
+printf '%s\n' 'Testing changes that must not start the Home Manager job'
+for path in packaging/omarchy/pods/PKGBUILD packaging/install.sh; do
+    head=$(commit_change "no-home-manager-${path//[\/.]/-}" "$path")
+    run_filter pull_request "$base" "$head"
+    [[ $status -eq 0 ]] || { cat step.log >&2; fail "the step failed for $path"; }
+    expect_output home_manager=false
 done
 
 printf '%s\n' 'Testing a change to each path that starts the user-unit job'

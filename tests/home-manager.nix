@@ -1,4 +1,4 @@
-{ gnome, plasma }:
+{ gnome, plasma, podsFlake ? null, overridePackage ? false }:
 
 let
   nixpkgs = builtins.fetchTarball {
@@ -14,7 +14,9 @@ let
   inherit (import "${homeManager}/modules" {
     inherit pkgs;
     configuration = {
-      imports = [ ../packaging/nix/home-manager.nix ];
+      imports = [
+        (if podsFlake == null then ../packaging/nix/home-manager.nix else podsFlake.homeManagerModules.default)
+      ];
       home.username = "pods-check";
       home.homeDirectory = "/home/pods-check";
       home.stateVersion = "25.05";
@@ -22,6 +24,7 @@ let
         enable = true;
         gnomeExtension.enable = gnome;
         plasmaWidget.enable = plasma;
+        package = pkgs.lib.mkIf overridePackage pkgs.hello;
       };
     };
   }) config;
@@ -37,7 +40,22 @@ let
     source = toString file.source;
     inherit (file) target;
   }) (pkgs.lib.filterAttrs (_: file: file.enable) config.xdg.dataFile);
+
+  flakePackages = podsFlake.packages.${pkgs.stdenv.hostPlatform.system};
+  overlayPackage = (pkgs.extend podsFlake.overlays.default).pods;
+  channel = (builtins.fromTOML (builtins.readFile ../rust-toolchain.toml)).toolchain.channel;
+  usesPinnedRust = package:
+    builtins.any (input: (input.pname or "") == "rust-minimal" && input.version == channel)
+      package.nativeBuildInputs;
 in
+assert podsFlake == null || (
+  assert usesPinnedRust flakePackages.pods || throw "flake package must use Rust ${channel}";
+  assert flakePackages.default.drvPath == flakePackages.pods.drvPath || throw "default flake package must be Pods";
+  assert usesPinnedRust overlayPackage || throw "overlay package must use Rust ${channel}";
+  assert config.services.pods.package.drvPath == (if overridePackage then pkgs.hello else flakePackages.pods).drvPath
+    || throw "Home Manager must use the flake package by default and honor a package override";
+  true
+);
 # Force the generation as a switch would, without building it.
 builtins.seq config.home.activationPackage.drvPath (
   if actual == expected then true
