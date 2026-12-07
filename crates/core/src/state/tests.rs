@@ -3,26 +3,18 @@
 use super::*;
 
 #[test]
-fn the_pods_report_of_the_off_option_wins_over_the_model_table() {
-    for (model, report, offered) in [
-        (Model::AirPodsPro3, None, false),
-        (Model::AirPodsPro3, Some(true), true),
-        (Model::AirPodsPro2USBC, None, true),
-        (Model::AirPodsPro2USBC, Some(false), false),
-    ] {
+fn every_model_exposes_its_table_capabilities_including_noise_off() {
+    let models = pods_proto::model::MODEL_NUMBERS
+        .iter()
+        .map(|&(_, model)| model)
+        .chain([Model::Unknown]);
+    for model in models {
         let state = State {
             model,
-            noise_off: report,
             ..State::default()
         };
-        assert_eq!(state.supports_noise_off(), offered, "{model:?} {report:?}");
-        assert_eq!(
-            state.capabilities(),
-            Capabilities {
-                noise_off: offered,
-                ..model.capabilities()
-            }
-        );
+        assert!(state.supports_noise_off(), "{model:?}");
+        assert_eq!(state.capabilities(), model.capabilities(), "{model:?}");
     }
 }
 

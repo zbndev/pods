@@ -276,18 +276,13 @@ impl Model {
                 is_pro_series: true,
                 ..listening_modes
             },
-            Self::AirPodsPro2Lightning | Self::AirPodsPro2USBC => Capabilities {
-                one_bud_anc: true,
-                is_pro_series: true,
-                ..h2_listening
-            },
-            // The Pro 3 accepts the Off packet and ignores it.
-            Self::AirPodsPro3 => Capabilities {
-                noise_off: false,
-                one_bud_anc: true,
-                is_pro_series: true,
-                ..h2_listening
-            },
+            Self::AirPodsPro2Lightning | Self::AirPodsPro2USBC | Self::AirPodsPro3 => {
+                Capabilities {
+                    one_bud_anc: true,
+                    is_pro_series: true,
+                    ..h2_listening
+                }
+            }
         }
     }
 }

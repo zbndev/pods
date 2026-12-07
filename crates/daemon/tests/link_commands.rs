@@ -15,11 +15,12 @@ mod tests {
     use pods_core::link::REPORT_HOLD_MS;
     use pods_fake::{Fault, Profile};
     use pods_samples::{
-        ADAPTIVE_LEVEL, CONVERSATION_AWARENESS, NOISE, ONE_BUD_ANC, Placed, setting,
+        ADAPTIVE_LEVEL, ALLOW_OFF_OPTION, CONVERSATION_AWARENESS, NOISE, ONE_BUD_ANC, Placed,
+        setting,
     };
     use serde_json::Value;
 
-    use super::support::rig::{ADAPTIVE, ANC, Device, Mode, Rig, TRANSPARENCY, assert_gap};
+    use super::support::rig::{ADAPTIVE, ANC, Device, Mode, OFF, Rig, TRANSPARENCY, assert_gap};
     use super::support::watch::{Printed, Watch};
     use super::support::{HANG_LIMIT, Proto1, outcome, set_request};
 
@@ -45,6 +46,8 @@ mod tests {
 
     /// The two modes the noise tests alternate between, with the word `set noise` takes.
     const MODES: [(&str, Mode); 2] = [("anc", ANC), ("transparency", TRANSPARENCY)];
+    /// The `ALLOW_OFF_OPTION` value that offers Off.
+    const OFF_OFFERED: u8 = 1;
 
     /// The default pods, in transparency.
     fn in_transparency() -> Profile {
@@ -124,6 +127,19 @@ mod tests {
             .collect()
     }
 
+    /// The `ALLOW_OFF_OPTION` enabled and Off frames the pods heard, in order.
+    fn unlock_and_off_frames(device: &Device) -> Vec<Vec<u8>> {
+        let allow_off = setting(ALLOW_OFF_OPTION, OFF_OFFERED);
+        let off = setting(NOISE, OFF.wire);
+        device
+            .pods
+            .heard()
+            .into_iter()
+            .map(|heard| heard.sdu)
+            .filter(|sdu| *sdu == allow_off || *sdu == off)
+            .collect()
+    }
+
     /// Fails unless `pods <args>` exited 1 with `message` on stderr.
     fn refused(rig: &Rig, args: &[&str], message: &str) {
         let output = rig.client(args);
@@ -177,29 +193,42 @@ mod tests {
     }
 
     #[test]
-    fn off_on_a_model_without_off_is_refused_and_nothing_is_written() {
-        let (rig, device) = up(Profile::default(), Fault::None);
-        refused(
-            &rig,
-            &["set", "noise", "off"],
-            "These AirPods do not support that.",
-        );
-        assert_eq!(noise_frames(&device), Vec::<Vec<u8>>::new());
+    fn off_on_pro_3_enables_allow_off_option_before_writing_off() {
+        let profile = Profile {
+            noise: ANC.wire,
+            ..Profile::default()
+        };
+        let (rig, device) = up(profile, Fault::None);
+        wait_noise(&rig, ANC.status);
+        let output = rig.client(&["set", "noise", "off"]);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        wait_noise(&rig, OFF.status);
+        let allow_off = setting(ALLOW_OFF_OPTION, OFF_OFFERED);
+        let off = setting(NOISE, OFF.wire);
+        device.pods.wait_heard(&off, 1, HANG_LIMIT).unwrap();
+        assert_eq!(unlock_and_off_frames(&device), [allow_off, off]);
         rig.finish();
     }
 
     #[test]
     fn legacy_noise_cycle_skips_the_modes_the_model_lacks() {
+        // AirPods Pro (1st gen) has no Adaptive mode, so Transparency cycles to Off.
         let profile = Profile {
-            noise: ADAPTIVE.wire,
+            model_number: "A2084".to_owned(),
+            noise: TRANSPARENCY.wire,
             ..Profile::default()
         };
         let (rig, device) = up(profile, Fault::None);
-        wait_noise(&rig, ADAPTIVE.status);
+        wait_noise(&rig, TRANSPARENCY.status);
         let output = rig.client(&["ctl", "noise:cycle"]);
         assert_eq!(output.status.code(), Some(0), "{output:?}");
-        wait_noise(&rig, ANC.status);
-        assert_eq!(noise_frames(&device), [setting(NOISE, ANC.wire)]);
+        wait_noise(&rig, OFF.status);
+        let off = setting(NOISE, OFF.wire);
+        device.pods.wait_heard(&off, 1, HANG_LIMIT).unwrap();
+        assert_eq!(noise_frames(&device), std::slice::from_ref(&off));
+        // The cycle lands on Off through the same write, so the unlock goes first here too.
+        let allow_off = setting(ALLOW_OFF_OPTION, OFF_OFFERED);
+        assert_eq!(unlock_and_off_frames(&device), [allow_off, off]);
         rig.finish();
     }
 

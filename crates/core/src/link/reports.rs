@@ -52,7 +52,7 @@ impl Machine {
                 match Setting::read(control) {
                     Some(setting) if settings.admit(setting, now) => settings.show(state, setting),
                     Some(_) => {}
-                    None => apply_unheld(state, control),
+                    None => apply_unheld(settings, control),
                 }
                 Vec::new()
             }
@@ -91,12 +91,12 @@ impl Machine {
     }
 }
 
-/// Stores a valid report of a setting no write holds: `04 00 04 00 09 00 34 01 00 00 00` offers Off.
-fn apply_unheld(state: &mut State, control: ControlCommand) {
+/// Tracks unheld control reports for this channel: `04 00 04 00 09 00 34 01 00 00 00` means Off is already unlocked.
+fn apply_unheld(settings: &mut super::commands::ChannelSettings, control: ControlCommand) {
     // A held identifier with a value out of range lands here and changes nothing.
     if control.id == ControlId::ALLOW_OFF_OPTION
         && let Some(offered) = control.state()
     {
-        state.noise_off = Some(offered);
+        settings.off_option_enabled = offered;
     }
 }

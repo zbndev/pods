@@ -1,5 +1,30 @@
 # Changelog
 
+## [1.0.5] - 2026-12-07
+
+- Fall back to `ln -sfnT` when `mv -Tf` in uutils coreutils 0.12.0 on
+  Ubuntu fails to replace an existing directory symlink. Web installer
+  upgrades and health-check rollbacks work again (#113) (#112, @euxarist).
+- Document BlueZ's stock `mpris-proxy` for double- and triple-press stem
+  track skipping and update the GNOME Quick Settings note for AirPods Pro 3
+  Off mode (#114).
+
+### Thanks
+
+Thanks to @euxarist for reporting and reproducing the uutils `mv` installer
+update bug (#112).
+
+## [1.0.4] - 2026-12-04
+
+- Offer `Off` in listening modes on AirPods Pro 3. Automatically enable the AAP
+  `ALLOW_OFF_OPTION` (`0x34`) switch before writing `Off` so users can turn noise
+  control off without extra configuration (#109) (#107, @nocategory).
+
+### Thanks
+
+Thanks to @nocategory for reporting the missing Off listening mode on AirPods
+Pro 3 (#107).
+
 ## [1.0.3] - 2026-12-03
 
 - Track `flake.lock` and build the Nix package, overlay, and Home Manager

@@ -108,6 +108,8 @@ const HELD: [ControlId; 4] = [
 pub(super) struct ChannelSettings {
     /// The noise mode was reported or written on this channel, which an adaptive level needs.
     pub(super) noise_known: bool,
+    /// `ALLOW_OFF_OPTION` (0x34) was reported enabled or written enabled on this channel.
+    pub(super) off_option_enabled: bool,
     /// One per entry of `HELD`, in its order.
     holds: [Option<Hold>; HELD.len()],
 }
@@ -204,7 +206,17 @@ impl Machine {
                     setting,
                     at: now,
                 });
-                vec![Action::Send(setting.frame().encode())]
+                let mut actions = Vec::new();
+                // Measured on Pro 3 (A3064): Off is ignored until ALLOW_OFF_OPTION (0x34) is enabled.
+                if setting == Setting::Noise(NoiseMode::Off)
+                    && !self.channel_settings.off_option_enabled
+                {
+                    actions.push(Action::Send(
+                        ControlCommand::switch(ControlId::ALLOW_OFF_OPTION, true).encode(),
+                    ));
+                }
+                actions.push(Action::Send(setting.frame().encode()));
+                actions
             }
         }
     }
@@ -220,6 +232,9 @@ impl Machine {
         }
         written.setting.count_write(&mut state.counters);
         let settings = &mut self.channel_settings;
+        if written.setting == Setting::Noise(NoiseMode::Off) {
+            settings.off_option_enabled = true;
+        }
         settings.show(state, written.setting);
         settings.start(written.setting, after(written.at, REPORT_HOLD_MS));
         vec![resolve(written.ticket, Outcome::Sent)]

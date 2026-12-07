@@ -11,6 +11,7 @@ use crate::command::{self, Command, CommandError, NoiseTarget, Outcome};
 use crate::link::{Phase, REPORT_HOLD_MS};
 use crate::state::{Counters, EarDetectionBehavior, State};
 
+const ALLOW_OFF_ON_FRAME: &str = "Send([04, 00, 04, 00, 09, 00, 34, 01, 00, 00, 00])";
 const OFF_FRAME: &str = "Send([04, 00, 04, 00, 09, 00, 0d, 01, 00, 00, 00])";
 const ANC_FRAME: &str = "Send([04, 00, 04, 00, 09, 00, 0d, 02, 00, 00, 00])";
 const TRANSPARENCY_FRAME: &str = "Send([04, 00, 04, 00, 09, 00, 0d, 03, 00, 00, 00])";
@@ -68,7 +69,7 @@ fn written_and_sent(sim: &Sim, frame: &str, ticket: u64) {
     assert_eq!(sim.outcome(ticket), [Outcome::Sent]);
 }
 
-/// A link up to AirPods Pro 3 (no Off), both buds in an ear, in `mode`.
+/// A link up to AirPods Pro 3, both buds in an ear, in `mode`.
 fn up_pro3(mode: NoiseMode) -> Sim {
     let mut sim = up_unknown();
     sim.feed(Input::Packet(pods_samples::metadata()));
@@ -93,7 +94,8 @@ fn a_mode_already_shown_is_written_again() {
     let mut sim = up_unknown();
     sim.feed(Input::Packet(NoiseMode::Off.command().encode()));
     sim.feed(Input::Command(noise(NoiseMode::Off)));
-    written_and_sent(&sim, OFF_FRAME, 0);
+    assert_eq!(sim.since(2), [ALLOW_OFF_ON_FRAME, OFF_FRAME, "Resolve(0)"]);
+    assert_eq!(sim.outcome(0), [Outcome::Sent]);
     let mut sim3 = up_pro3(NoiseMode::Adaptive);
     sim3.feed(Input::Command(noise(NoiseMode::Adaptive)));
     written_and_sent(&sim3, ADAPTIVE_FRAME, 0);
@@ -102,14 +104,48 @@ fn a_mode_already_shown_is_written_again() {
 }
 
 #[test]
-fn off_on_a_model_without_off_is_not_supported() {
+fn off_unlocks_allow_off_option_once_per_channel_unless_pods_disable_it() {
     let mut sim = up_pro3(NoiseMode::Anc);
+    // First Off write on a channel prepends ALLOW_OFF_OPTION = enabled (0x34 01).
     sim.feed(Input::Command(noise(NoiseMode::Off)));
-    assert_eq!(sim.last(), ["Resolve(0)"]);
-    assert_eq!(sim.outcomes(), [NOT_SUPPORTED]);
-    assert_eq!(sim.state.noise_mode, NoiseMode::Anc);
-    assert_eq!(sim.state.counters.noise_control_changes, 0);
+    assert_eq!(sim.since(2), [ALLOW_OFF_ON_FRAME, OFF_FRAME, "Resolve(0)"]);
+    assert_eq!(sim.outcome(0), [Outcome::Sent]);
+    assert_eq!(sim.state.noise_mode, NoiseMode::Off);
+    assert_eq!(sim.state.counters.noise_control_changes, 1);
+
+    // Second Off write on the same channel skips the redundant 0x34 01.
+    sim.feed(Input::Command(noise(NoiseMode::Anc)));
+    sim.feed(Input::Command(noise(NoiseMode::Off)));
+    written_and_sent(&sim, OFF_FRAME, 2);
+
+    // An incoming 0x34 02 report clears the channel flag, so the next Off re-enables 0x34 01.
+    sim.feed(Input::Packet(report(ControlId::ALLOW_OFF_OPTION, 0x02)));
+    assert!(sim.state.supports_noise_off());
+    sim.feed(Input::Command(noise(NoiseMode::Off)));
+    assert_eq!(sim.since(2), [ALLOW_OFF_ON_FRAME, OFF_FRAME, "Resolve(3)"]);
+    assert_eq!(sim.outcome(3), [Outcome::Sent]);
     sim.check_all_tickets_resolved_once();
+
+    // If the buds already reported 0x34 01 on this channel, Off writes 0x0D 01 directly.
+    let mut reported = up_pro3(NoiseMode::Anc);
+    reported.feed(Input::Packet(report(ControlId::ALLOW_OFF_OPTION, 0x01)));
+    reported.feed(Input::Command(noise(NoiseMode::Off)));
+    written_and_sent(&reported, OFF_FRAME, 0);
+    reported.check_all_tickets_resolved_once();
+
+    // A failed write does not mark the option enabled and closes the channel cleanly.
+    let mut failed = up_pro3(NoiseMode::Anc);
+    failed.feed(Input::NextWriteFails);
+    failed.feed(Input::Command(noise(NoiseMode::Off)));
+    assert_eq!(
+        failed.step_of("SendFailed").actions,
+        ["Resolve(0)", "Close"]
+    );
+    assert!(!failed.machine.channel_settings.off_option_enabled);
+    assert_eq!(failed.outcome(0), [NOT_CONNECTED]);
+    assert_eq!(failed.state.noise_mode, NoiseMode::Anc);
+    assert_eq!(failed.state.counters.noise_control_changes, 0);
+    failed.check_all_tickets_resolved_once();
 }
 
 #[test]
@@ -336,41 +372,50 @@ fn noise_with_no_bud_in_an_ear_is_not_worn_and_never_written() {
 #[test]
 fn cycle_skips_modes_the_model_lacks() {
     let cycle = Command::SetNoise(NoiseTarget::Cycle);
-    for (mode, frame) in [
-        (NoiseMode::Adaptive, ANC_FRAME),
-        (NoiseMode::Anc, TRANSPARENCY_FRAME),
-        (NoiseMode::Transparency, ADAPTIVE_FRAME),
+    // Pro 3 offers all four modes: Off -> Anc -> Transparency -> Adaptive -> Off.
+    for (mode, frames) in [
+        (NoiseMode::Off, &[ANC_FRAME][..]),
+        (NoiseMode::Anc, &[TRANSPARENCY_FRAME][..]),
+        (NoiseMode::Transparency, &[ADAPTIVE_FRAME][..]),
+        (NoiseMode::Adaptive, &[ALLOW_OFF_ON_FRAME, OFF_FRAME][..]),
     ] {
         let mut sim = up_pro3(mode);
         sim.feed(Input::Command(cycle));
-        assert_eq!(sim.since(2)[0], frame, "Pro 3 from {mode:?}");
+        assert_eq!(&sim.since(2)[..frames.len()], frames, "Pro 3 from {mode:?}");
         sim.check();
     }
-    for (mode, frame) in [
-        (NoiseMode::Off, ANC_FRAME),
-        (NoiseMode::Anc, TRANSPARENCY_FRAME),
-        (NoiseMode::Transparency, OFF_FRAME),
+    // Unknown model lacks Adaptive: Transparency cycles to Off (prepending 0x34 01).
+    for (mode, frames) in [
+        (NoiseMode::Off, &[ANC_FRAME][..]),
+        (NoiseMode::Anc, &[TRANSPARENCY_FRAME][..]),
+        (
+            NoiseMode::Transparency,
+            &[ALLOW_OFF_ON_FRAME, OFF_FRAME][..],
+        ),
     ] {
         let mut sim = up_unknown();
         sim.feed(Input::Packet(mode.command().encode()));
         sim.feed(Input::Command(cycle));
-        assert_eq!(sim.since(2)[0], frame, "unknown model from {mode:?}");
+        assert_eq!(
+            &sim.since(2)[..frames.len()],
+            frames,
+            "unknown model from {mode:?}"
+        );
         sim.check();
     }
-    // A model with both Off and Adaptive goes from Adaptive to Off.
-    let mut sim = up_pro3(NoiseMode::Adaptive);
-    sim.state.model = Model::AirPodsPro2USBC;
-    sim.feed(Input::Command(cycle));
-    assert_eq!(sim.since(2)[0], OFF_FRAME);
-    sim.check();
 
-    // A second cycle steps from the mode the first one wrote.
+    // A full four-mode cycle on Pro 3 steps through every mode from the previous write.
     let mut sim = up_pro3(NoiseMode::Anc);
-    for frame in [TRANSPARENCY_FRAME, ADAPTIVE_FRAME, ANC_FRAME] {
+    for frames in [
+        &[TRANSPARENCY_FRAME][..],
+        &[ADAPTIVE_FRAME][..],
+        &[ALLOW_OFF_ON_FRAME, OFF_FRAME][..],
+        &[ANC_FRAME][..],
+    ] {
         sim.feed(Input::Command(cycle));
-        assert_eq!(sim.since(2)[0], frame);
+        assert_eq!(&sim.since(2)[..frames.len()], frames);
     }
-    assert_eq!(sim.outcomes(), [Outcome::Sent; 3]);
+    assert_eq!(sim.outcomes(), [Outcome::Sent; 4]);
     sim.check_all_tickets_resolved_once();
 }
 
@@ -591,13 +636,12 @@ fn commands_that_are_not_pod_settings_answer_in_up_as_without_a_link() {
 fn counters_rise_with_each_write_and_never_with_a_refusal() {
     let mut sim = up_pro3(NoiseMode::Anc);
     let before = sim.state.counters;
-    for refused in [noise(NoiseMode::Off), Command::SetAdaptiveLevel(level(30))] {
-        sim.feed(Input::Command(refused));
-        assert_eq!(sim.last().len(), 1, "{refused:?}");
-    }
+    // Adaptive level is refused outside Adaptive mode.
+    sim.feed(Input::Command(Command::SetAdaptiveLevel(level(30))));
+    assert_eq!(sim.last().len(), 1);
     assert_eq!(sim.state.counters, before);
     for written in [
-        noise(NoiseMode::Anc),
+        noise(NoiseMode::Off),
         noise(NoiseMode::Adaptive),
         Command::SetConversationalAwareness(false),
         Command::SetOneBudAnc(false),

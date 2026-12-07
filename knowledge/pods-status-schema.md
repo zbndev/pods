@@ -63,7 +63,7 @@ variants (Lightning, USB-C, wireless case).
 | `headset` | object | always written, same shape as `case`, the one battery of an AirPods Max | level -1, not charging |
 | `is_pro_series` | bool | AirPods Pro, Pro 2 and Pro 3; the bar draws the Pro mark from it | false |
 | `is_headset` | bool | AirPods Max and Max 2 | false |
-| `supports_noise_off` | bool | what the pods reported about Off; until they do, false on the Pro 3 and true on every other model | true |
+| `supports_noise_off` | bool | whether the model supports Off listening mode (true on all models; `ALLOW_OFF_OPTION` 0x34 is unlocked automatically when Off is written) | true |
 | `supports_noise_control` | bool | false on AirPods 1, 2, 3 and the plain 4, which have no modes at all; true on every other model, an unknown one included | true |
 | `supports_adaptive` | bool | AirPods 4 with ANC, AirPods 5, Pro 2, Pro 3 and Max 2 | `is_pro_series` |
 | `supports_conversational_awareness` | bool | the same five | `is_pro_series` |

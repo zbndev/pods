@@ -20,8 +20,6 @@ pub struct State {
     /// The raw `A<NNNN>` metadata code, kept when it names no known model; a reset clears it.
     pub model_number: String,
     pub noise_mode: NoiseMode,
-    /// Whether the pods reported they offer Off; `None` until they do.
-    pub noise_off: Option<bool>,
     pub adaptive_noise_level: AdaptiveLevel,
     pub conversational_awareness: bool,
     pub one_bud_anc_mode: bool,
@@ -52,7 +50,6 @@ impl Default for State {
             model: Model::Unknown,
             model_number: String::new(),
             noise_mode: NoiseMode::Off,
-            noise_off: None,
             adaptive_noise_level: AdaptiveLevel::default(),
             conversational_awareness: false,
             one_bud_anc_mode: false,
@@ -83,7 +80,6 @@ impl State {
         self.model_number.clear();
         self.model = Model::Unknown;
         self.noise_mode = NoiseMode::Off;
-        self.noise_off = None;
         self.batteries = Batteries::default();
         self.ear = EarReport::default();
         self.primary = None;
@@ -91,11 +87,10 @@ impl State {
         self.advert_device = None;
     }
 
-    /// The pods' own report when they sent one, else the model table.
+    /// Whether the model offers Off as a listening mode.
     #[must_use]
     pub fn supports_noise_off(&self) -> bool {
-        self.noise_off
-            .unwrap_or_else(|| self.model.capabilities().noise_off)
+        self.model.capabilities().noise_off
     }
 
     /// The source node's name, using the same lower-case number for either bud of a model.

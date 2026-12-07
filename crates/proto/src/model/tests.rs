@@ -312,7 +312,7 @@ fn names_and_capabilities_are_pinned_for_every_model() {
         ),
         (Model::AirPods4, "AirPods 4", [T, F, F, F, F, F, F]),
         (Model::AirPods4ANC, "AirPods 4", [T, T, T, T, T, F, F]),
-        (Model::AirPodsPro3, "AirPods Pro 3", [F, T, T, T, T, T, F]),
+        (Model::AirPodsPro3, "AirPods Pro 3", [T, T, T, T, T, T, F]),
         (Model::AirPodsMax2, "AirPods Max 2", [T, T, T, T, F, F, T]),
         (Model::AirPods5, "AirPods 5", [T, T, T, T, T, F, F]),
         (

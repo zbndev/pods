@@ -193,4 +193,6 @@ source "$root/tests/packaging/30-web-and-handover.sh"
 source "$root/tests/packaging/40-uninstall.sh"
 # shellcheck source=tests/packaging/50-rollback-and-dependencies.sh
 source "$root/tests/packaging/50-rollback-and-dependencies.sh"
+# shellcheck source=tests/packaging/60-uutils-link-swap.sh
+source "$root/tests/packaging/60-uutils-link-swap.sh"
 printf '%s\n' 'Packaging tests passed'

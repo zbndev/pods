@@ -155,15 +155,23 @@ new_widget_attempted=0
 podsd_touched=0
 
 atomic_link() {
-    local link_tmp
+    local link_tmp move_error='' result=1
     link_tmp=$(mktemp -d "$(dirname -- "$2")/.pods-link.XXXXXX") || return 1
-    if ln -s -- "$1" "$link_tmp/link" && mv -Tf -- "$link_tmp/link" "$2"; then
-        rmdir -- "$link_tmp"
-    else
-        rm -f -- "$link_tmp/link"
-        rmdir -- "$link_tmp"
-        return 1
+    if ln -s -- "$1" "$link_tmp/link"; then
+        if move_error=$(mv -Tf -- "$link_tmp/link" "$2" 2>&1); then
+            rmdir -- "$link_tmp"
+            return
+        fi
+        # uutils mv 0.12.0 follows destination symlinks to directories despite -T.
+        if [[ -L $2 && -d $2 ]] && ln -sfnT -- "$1" "$2"; then
+            move_error=
+            result=0
+        fi
     fi
+    rm -f -- "$link_tmp/link" || result=1
+    rmdir -- "$link_tmp" || result=1
+    if [[ -n $move_error ]]; then printf '%s\n' "$move_error" >&2; fi
+    return "$result"
 }
 
 restore_link() {

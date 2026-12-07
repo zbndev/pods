@@ -13,7 +13,6 @@ fn pro(noise_mode: NoiseMode) -> State {
         device_name: "Test's_Pods".to_owned(),
         model: Model::AirPodsPro2USBC,
         noise_mode,
-        noise_off: Some(true),
         primary: Some(Component::Left),
         ear: EarReport::from_in_ear(true, false),
         lid_state: LidState::Closed,
@@ -140,15 +139,15 @@ fn middle_click_cycles_the_offered_modes_in_panel_order() {
         state.noise_mode = current;
         assert_eq!(next_mode(&state), Some(next));
     }
-    state.noise_off = Some(false);
-    state.noise_mode = NoiseMode::Off;
+    state.model = Model::AirPodsPro;
+    state.noise_mode = NoiseMode::Adaptive;
     assert_eq!(
         next_mode(&state),
-        Some(NoiseMode::Transparency),
+        Some(NoiseMode::Off),
         "an unoffered mode starts the cycle"
     );
     state.noise_mode = NoiseMode::Anc;
-    assert_eq!(next_mode(&state), Some(NoiseMode::Transparency));
+    assert_eq!(next_mode(&state), Some(NoiseMode::Off));
     state.connected = false;
     assert_eq!(next_mode(&state), None);
     state.connected = true;
