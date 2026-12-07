@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Pods launcher (replaces the installer's symlink so `pods update` works).
+# Everything except `update` runs the real Pods binary via the `current` link,
+# which ./setup --from-source keeps pointing at the newest installed version.
+real=$HOME/.local/share/pods/app/current/bin/pods
+if [[ ${1:-} == update ]]; then
+    exec bash "$HOME/.local/share/pods-update.sh" "$@"
+fi
+if [[ ! -x $real ]]; then
+    echo "pods: not installed (missing $real)" >&2
+    exit 1
+fi
+exec "$real" "$@"
