@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.0.6] - 2026-12-09
+
+- Map the AirPods Pro 2 (Lightning) AAP/UARP hardware model numbers `A2618`
+  and `A2619` so units that report them expose Adaptive Audio, Conversation
+  Awareness, and One-Bud ANC. On Pro 2 Lightning units reporting `A2698`,
+  `A2699`, or `A2931`, the PipeWire microphone source has a one-time rename
+  from `pods_input.a2698` to `pods_input.a2618` (#117) (#116, @swforlong).
+
+### Thanks
+
+Thanks to @swforlong for reporting and diagnosing the `A2618`/`A2619`
+AirPods Pro 2 (Lightning) model mapping bug (#116).
+
 ## [1.0.5] - 2026-12-07
 
 - Fall back to `ln -sfnT` when `mv -Tf` in uutils coreutils 0.12.0 on

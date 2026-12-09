@@ -53,7 +53,7 @@ pub struct Capabilities {
     pub ear_detection: bool,
 }
 
-/// Apple's published model numbers (support.apple.com/en-us/109525), sorted by model number.
+/// Apple's published (support.apple.com/en-us/109525) and AAP/UARP hardware model numbers, sorted by model number.
 pub const MODEL_NUMBERS: &[(&str, Model)] = &[
     ("A1523", Model::AirPods1),
     ("A1722", Model::AirPods1),
@@ -64,6 +64,8 @@ pub const MODEL_NUMBERS: &[(&str, Model)] = &[
     ("A2096", Model::AirPodsMaxLightning),
     ("A2564", Model::AirPods3),
     ("A2565", Model::AirPods3),
+    ("A2618", Model::AirPodsPro2Lightning),
+    ("A2619", Model::AirPodsPro2Lightning),
     ("A2698", Model::AirPodsPro2Lightning),
     ("A2699", Model::AirPodsPro2Lightning),
     ("A2931", Model::AirPodsPro2Lightning),

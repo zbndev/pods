@@ -238,6 +238,36 @@ mod tests {
     }
 
     #[test]
+    fn a2618_and_a2619_report_pro_2_lightning_and_accept_ca() {
+        for number in ["A2618", "A2619"] {
+            let (rig, _device) = started(pods(number), None);
+            let status = rig.wait_filled();
+            let wanted = json!({
+                "model_number": number,
+                "model_name": "AirPods Pro 2",
+                "model_int": 5,
+                "is_pro_series": true,
+                "is_headset": false,
+                "supports_noise_off": true,
+                "supports_noise_control": true,
+                "supports_adaptive": true,
+                "supports_conversational_awareness": true,
+                "supports_one_bud_anc": true,
+            });
+            for (key, value) in wanted.as_object().unwrap() {
+                assert_eq!(&status[key], value, "{number} {key}");
+            }
+            let reply = Proto1::connect(rig.session()).ask(&set_request(
+                1,
+                "conversational_awareness",
+                "true",
+            ));
+            assert_eq!(outcome(&reply), "sent", "{number} {reply}");
+            rig.finish();
+        }
+    }
+
+    #[test]
     fn an_unknown_model_number_is_a_generic_device() {
         let (rig, _device) = started(pods(UNKNOWN_MODEL), None);
         let status = rig.wait_filled();

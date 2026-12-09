@@ -1,7 +1,7 @@
 # Maintainer: GM <gianmarcomorales@icloud.com>
 
 pkgname=pods
-pkgver=1.0.5
+pkgver=1.0.6
 pkgrel=1
 pkgdesc='AirPods battery, listening modes and microphone, with an Omarchy bar widget'
 arch=('x86_64' 'aarch64')

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "superwhisper.pods",
   "name": "AirPods",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "author": "SuperUltra, Inc.",
   "license": "MIT",
   "description": "AirPods in the Omarchy bar: per-pod and case battery, listening mode, adaptive noise level, conversation awareness, one-bud ANC and ear detection.",
