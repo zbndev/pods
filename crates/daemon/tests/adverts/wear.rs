@@ -14,7 +14,7 @@ use super::support::bluez::monitor::{Advertiser, registration};
 use super::support::bluez::{Call, DeviceMethod};
 use super::support::rig::{Device, Rig, connected, total};
 use super::support::sleep::logged;
-use super::support::{HANG_LIMIT, pause, wait_for, wait_within};
+use super::support::{HANG_LIMIT, Proto1, do_request, outcome, pause, wait_for, wait_within};
 use super::tests::{
     CASE_AT, LOW_CASE_HEADER, LOW_CASE_PAYLOAD, QUIET, filled, picked, wait_intake,
 };
@@ -181,12 +181,65 @@ fn a_wear_edge_does_not_connect_an_unpaired_device() {
         status["right"]["available"] == true && status["right"]["in_ear"] == false
     });
     advertiser.update(&ours(disconnected_worn_header(), PAYLOAD).data);
+    rig.wait_logged("link: worn, no connect: the link is busy or BlueZ does not know the device");
+    pause(QUIET);
+    assert!(wear_call(&rig).is_none());
+    assert_eq!(logged(&mut rig, "link: connect when worn"), 0);
+    // A busy link shares the log line above; only an unknown device answers `no_device`.
+    let mut client = Proto1::connect(rig.session());
+    assert_eq!(outcome(&client.ask(&do_request(1, "connect"))), "no_device");
+    assert!(wear_call(&rig).is_none());
+    rig.finish();
+}
+
+#[test]
+fn a_wear_edge_blocks_connect_when_pairing_drops_before_call() {
+    let mut rig = keyed();
+    let device = wear_pods(&mut rig);
+    rig.start();
+    wait_intake(&rig, "listening");
+    let out = ours(BOTH_OUT_HEADER, PAYLOAD);
+    let advertiser = rig.bluez().advertise(&out.address, &out.data);
+    rig.wait_status("both buds out of ear", |status| {
+        status["right"]["available"] == true && status["right"]["in_ear"] == false
+    });
+    rig.bluez()
+        .set_silent(&device.path, "Paired", &OwnedVariant::from(false));
+    advertiser.update(&ours(disconnected_worn_header(), PAYLOAD).data);
     rig.wait_logged("bluez: Connect failed: BlueZ did not confirm pairing");
     pause(QUIET);
     assert_eq!(
         logged(
             &mut rig,
             "bluez: Connect failed: BlueZ did not confirm pairing"
+        ),
+        1
+    );
+    assert!(wear_call(&rig).is_none());
+    assert_eq!(logged(&mut rig, "link: connect when worn"), 0);
+    rig.finish();
+}
+
+#[test]
+fn a_wear_edge_blocks_connect_when_bonding_drops_before_call() {
+    let mut rig = keyed();
+    let device = wear_pods(&mut rig);
+    rig.start();
+    wait_intake(&rig, "listening");
+    let out = ours(BOTH_OUT_HEADER, PAYLOAD);
+    let advertiser = rig.bluez().advertise(&out.address, &out.data);
+    rig.wait_status("both buds out of ear", |status| {
+        status["right"]["available"] == true && status["right"]["in_ear"] == false
+    });
+    rig.bluez()
+        .set_silent(&device.path, "Bonded", &OwnedVariant::from(false));
+    advertiser.update(&ours(disconnected_worn_header(), PAYLOAD).data);
+    rig.wait_logged("bluez: Connect failed: BlueZ did not confirm bonding");
+    pause(QUIET);
+    assert_eq!(
+        logged(
+            &mut rig,
+            "bluez: Connect failed: BlueZ did not confirm bonding"
         ),
         1
     );

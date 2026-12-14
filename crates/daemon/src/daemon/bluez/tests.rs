@@ -107,6 +107,8 @@ fn a_call_for_pods_removed_after_the_machine_chose_them_fails_without_a_call() {
             address: Some(device),
             kind: Some(Kind::Pods),
             connected: Some(true),
+            paired: Some(true),
+            bonded: None,
         };
         candidates.apply(Change::Device {
             path: PODS.to_owned(),
@@ -152,6 +154,8 @@ fn an_audio_ask_for_pods_seen_disconnected_fails_without_a_call_and_an_explicit_
             address: Some(device),
             kind: Some(Kind::Pods),
             connected: Some(true),
+            paired: Some(true),
+            bonded: None,
         };
         candidates.apply(Change::Device {
             path: PODS.to_owned(),
@@ -185,6 +189,34 @@ fn an_audio_ask_for_pods_seen_disconnected_fails_without_a_call_and_an_explicit_
             "the audio ask reached the peer"
         );
         assert!(watcher.call(device, call, false, false).await.is_continue());
+        let get_paired = timeout(REACHED, &mut reached)
+            .await
+            .expect("the Paired check reached the peer")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            get_paired.header().member().map(MemberName::as_str),
+            Some("Get")
+        );
+        peer.reply(&get_paired.header(), &zbus::OwnedVariant::from(true))
+            .await
+            .unwrap();
+        let get_bonded = timeout(REACHED, &mut reached)
+            .await
+            .expect("the Bonded check reached the peer")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            get_bonded.header().member().map(MemberName::as_str),
+            Some("Get")
+        );
+        peer.reply_error(
+            &get_bonded.header(),
+            "org.freedesktop.DBus.Error.InvalidArgs",
+            &("No such property",),
+        )
+        .await
+        .unwrap();
         let message = timeout(REACHED, reached).await;
         let message = message.expect("the explicit Connect reached the peer");
         let message = message.unwrap().unwrap();
@@ -269,4 +301,160 @@ fn a_sweep_bluez_refuses_at_once_arms_the_sweep_retry() {
     });
     assert_eq!(spent, Duration::ZERO, "the sweep waited out its call");
     assert_eq!(waits, Some(SWEEP_RETRY));
+}
+
+#[test]
+fn connect_checks_bonded_and_tolerates_missing_property_errors() {
+    enum BondedReply {
+        Bool(bool),
+        WrongType,
+        Error(&'static str),
+    }
+
+    let cases = [
+        (BondedReply::Bool(true), None),
+        (
+            BondedReply::Error("org.freedesktop.DBus.Error.InvalidArgs"),
+            None,
+        ),
+        (
+            BondedReply::Error("org.freedesktop.DBus.Error.UnknownProperty"),
+            None,
+        ),
+        (
+            BondedReply::Bool(false),
+            Some("BlueZ did not confirm bonding"),
+        ),
+        (
+            BondedReply::WrongType,
+            Some("BlueZ Bonded reply was not a boolean"),
+        ),
+        (
+            BondedReply::Error("org.bluez.Error.Failed"),
+            Some("BlueZ Bonded read failed: org.bluez.Error.Failed"),
+        ),
+    ];
+
+    let runtime = RuntimeBuilder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    for (reply, expected_error) in cases {
+        runtime.block_on(async {
+            let (connection, peer) = peers().await;
+            let mut incoming = MessageStream::from(&peer);
+            let server = tokio::spawn(async move {
+                let mut connected = false;
+                while let Some(Ok(message)) =
+                    poll_fn(|context| Pin::new(&mut incoming).poll_next(context)).await
+                {
+                    let header = message.header();
+                    match header.member().map(MemberName::as_str) {
+                        Some("Get") => {
+                            let (_, property): (String, String) =
+                                message.body().deserialize().unwrap();
+                            match property.as_str() {
+                                "Paired" => {
+                                    peer.reply(&header, &zbus::OwnedVariant::from(true))
+                                        .await
+                                        .unwrap();
+                                }
+                                "Bonded" => match &reply {
+                                    BondedReply::Bool(value) => {
+                                        peer.reply(&header, &zbus::OwnedVariant::from(*value))
+                                            .await
+                                            .unwrap();
+                                    }
+                                    BondedReply::WrongType => {
+                                        peer.reply(&header, &zbus::OwnedVariant::from(7_u32))
+                                            .await
+                                            .unwrap();
+                                    }
+                                    BondedReply::Error(name) => {
+                                        peer.reply_error(&header, *name, &("error",))
+                                            .await
+                                            .unwrap();
+                                    }
+                                },
+                                other => panic!("unexpected property {other}"),
+                            }
+                        }
+                        Some("Connect") => {
+                            connected = true;
+                            peer.reply(&header, &()).await.unwrap();
+                            break;
+                        }
+                        other => panic!("unexpected method {other:?}"),
+                    }
+                }
+                connected
+            });
+            let result =
+                calls::run(connection, PODS.to_owned(), DeviceAction::Connect, false).await;
+            match expected_error {
+                None => {
+                    assert!(result.is_ok(), "{result:?}");
+                    assert!(server.await.unwrap(), "Connect never reached peer");
+                }
+                Some(message) => {
+                    let error = result.unwrap_err();
+                    assert_eq!(error.to_string(), message);
+                    server.abort();
+                }
+            }
+        });
+    }
+}
+
+#[test]
+fn an_explicit_connect_refuses_unpaired_or_non_boolean_paired_before_any_other_call() {
+    let cases = [
+        (
+            zbus::OwnedVariant::from(false),
+            "BlueZ did not confirm pairing",
+        ),
+        (
+            zbus::OwnedVariant::from(7_u32),
+            "BlueZ Paired reply was not a boolean",
+        ),
+    ];
+
+    let runtime = RuntimeBuilder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    for (paired, expected_error) in cases {
+        runtime.block_on(async {
+            let (connection, peer) = peers().await;
+            let mut incoming = MessageStream::from(&peer);
+            let (others, mut other_calls) = mpsc::unbounded_channel();
+            let server = tokio::spawn(async move {
+                while let Some(Ok(message)) =
+                    poll_fn(|context| Pin::new(&mut incoming).poll_next(context)).await
+                {
+                    let header = message.header();
+                    let member = header.member().map(MemberName::as_str);
+                    let property = message
+                        .body()
+                        .deserialize::<(String, String)>()
+                        .map(|(_, property)| property)
+                        .ok();
+                    if member == Some("Get") && property.as_deref() == Some("Paired") {
+                        peer.reply(&header, &paired).await.unwrap();
+                    } else {
+                        others.send((member.map(str::to_owned), property)).unwrap();
+                    }
+                }
+            });
+            let result =
+                calls::run(connection, PODS.to_owned(), DeviceAction::Connect, false).await;
+            assert_eq!(result.unwrap_err().to_string(), expected_error);
+            sleep(QUIET).await;
+            server.abort();
+            assert!(
+                other_calls.try_recv().is_err(),
+                "a call went past the Paired check"
+            );
+        });
+    }
 }

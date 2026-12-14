@@ -102,7 +102,7 @@ mod tests {
     #[ignore = "half a minute at real time; the slow job runs it"]
     fn held_bluez_calls_fail_after_their_timeout_and_free_their_slots() {
         let (rig, device) = Rig::with_known_pods();
-        rig.bluez().hold_replies(true);
+        rig.bluez().hold_device_calls(true);
         let mut client = Proto1::connect(rig.session());
         let asked = Instant::now();
         for id in 1..=CALLS_IN_FLIGHT_MAX {

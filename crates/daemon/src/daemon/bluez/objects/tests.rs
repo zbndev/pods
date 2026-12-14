@@ -11,6 +11,8 @@ fn pods(last: u8, connected: bool) -> Properties {
         address: Some(address(last)),
         kind: Some(Kind::Pods),
         connected: Some(connected),
+        paired: Some(true),
+        bonded: None,
     }
 }
 
@@ -150,7 +152,9 @@ fn an_address_that_does_not_parse_is_skipped() {
         Properties {
             address: None,
             kind: Some(Kind::Pods),
-            connected: Some(true)
+            connected: Some(true),
+            paired: None,
+            bonded: None,
         }
     );
     let mut candidates = Candidates::default();
@@ -284,4 +288,159 @@ fn only_a_change_that_carries_beats_names_them() {
         .names_beats()
     );
     assert!(!Change::Lost.names_beats());
+}
+
+#[test]
+fn unpaired_or_missing_paired_devices_are_rejected() {
+    let mut candidates = Candidates::default();
+    for paired in [Some(false), None] {
+        let unpaired = Properties {
+            paired,
+            ..pods(1, true)
+        };
+        assert!(candidates.apply(device(FIRST, unpaired)).is_empty());
+        assert!(!candidates.holds(FIRST));
+        assert!(
+            candidates
+                .apply(Change::Swept(vec![(FIRST.to_owned(), unpaired)]))
+                .is_empty()
+        );
+        assert!(!candidates.holds(FIRST));
+    }
+}
+
+#[test]
+fn non_bonded_devices_are_rejected_while_absent_bonded_is_accepted() {
+    let mut candidates = Candidates::default();
+    let unbonded = Properties {
+        paired: Some(true),
+        bonded: Some(false),
+        ..pods(1, true)
+    };
+    assert!(candidates.apply(device(FIRST, unbonded)).is_empty());
+    assert!(!candidates.holds(FIRST));
+    assert!(
+        candidates
+            .apply(Change::Swept(vec![(FIRST.to_owned(), unbonded)]))
+            .is_empty()
+    );
+    assert!(!candidates.holds(FIRST));
+
+    // BlueZ <= 5.64 omits Bonded; Paired alone admits the candidate.
+    let legacy = Properties {
+        paired: Some(true),
+        bonded: None,
+        ..pods(1, true)
+    };
+    assert_eq!(named(&candidates.apply(device(FIRST, legacy))), ["up 1"]);
+    assert!(candidates.holds(FIRST));
+
+    let bonded = Properties {
+        paired: Some(true),
+        bonded: Some(true),
+        ..pods(1, false)
+    };
+    assert_eq!(
+        named(&candidates.apply(Change::Swept(vec![(FIRST.to_owned(), bonded)]))),
+        ["down 1"]
+    );
+    assert!(candidates.holds(FIRST));
+}
+
+#[test]
+fn paired_and_bonded_transitions_promote_and_remove_candidates() {
+    let mut candidates = Candidates::default();
+    let unpaired = Properties {
+        paired: Some(false),
+        ..pods(1, true)
+    };
+    assert!(candidates.apply(device(FIRST, unpaired)).is_empty());
+    assert_eq!(
+        named(&candidates.apply(device(FIRST, pods(1, true)))),
+        ["up 1"]
+    );
+    // Partial signal naming only Connected keeps the already-paired candidate.
+    assert_eq!(
+        named(&candidates.apply(device(FIRST, connected(false)))),
+        ["down 1"]
+    );
+    let lost_pairing = Properties {
+        paired: Some(false),
+        ..Properties::default()
+    };
+    assert_eq!(
+        named(&candidates.apply(device(FIRST, lost_pairing))),
+        ["gone 1"]
+    );
+    assert!(!candidates.holds(FIRST));
+
+    // Bonded: false -> true promotes; Bonded: true -> false removes.
+    let unbonded = Properties {
+        paired: Some(true),
+        bonded: Some(false),
+        ..pods(1, false)
+    };
+    assert!(candidates.apply(device(FIRST, unbonded)).is_empty());
+    let bonded = Properties {
+        paired: Some(true),
+        bonded: Some(true),
+        ..pods(1, false)
+    };
+    assert_eq!(named(&candidates.apply(device(FIRST, bonded))), ["down 1"]);
+    let lost_bonding = Properties {
+        bonded: Some(false),
+        ..Properties::default()
+    };
+    assert_eq!(
+        named(&candidates.apply(device(FIRST, lost_bonding))),
+        ["gone 1"]
+    );
+    assert!(!candidates.holds(FIRST));
+}
+
+#[test]
+fn unpairing_one_adapter_keeps_another_paired_adapter_until_both_drop() {
+    let mut candidates = Candidates::default();
+    assert_eq!(
+        named(&candidates.apply(device(FIRST, pods(1, true)))),
+        ["up 1"]
+    );
+    assert!(
+        candidates
+            .apply(device(SECOND_ADAPTER, pods(1, false)))
+            .is_empty()
+    );
+    let lost_pairing = Properties {
+        paired: Some(false),
+        ..Properties::default()
+    };
+    assert_eq!(
+        named(&candidates.apply(device(FIRST, lost_pairing))),
+        ["down 1"]
+    );
+    assert!(!candidates.holds(FIRST));
+    assert!(candidates.holds(SECOND_ADAPTER));
+    assert_eq!(
+        named(&candidates.apply(device(SECOND_ADAPTER, lost_pairing))),
+        ["gone 1"]
+    );
+}
+
+#[test]
+fn paired_and_bonded_are_read_and_other_types_read_as_absent() {
+    let properties = HashMap::from([
+        ("Paired".to_owned(), OwnedVariant::from(true)),
+        ("Bonded".to_owned(), OwnedVariant::from(false)),
+    ]);
+    let read = Properties::read(&properties);
+    assert_eq!(read.paired, Some(true));
+    assert_eq!(read.bonded, Some(false));
+
+    let wrong = HashMap::from([
+        ("Paired".to_owned(), OwnedVariant::from(1_u32)),
+        ("Bonded".to_owned(), OwnedVariant::from(0_u32)),
+    ]);
+    let read = Properties::read(&wrong);
+    assert_eq!(read.paired, None);
+    assert_eq!(read.bonded, None);
 }

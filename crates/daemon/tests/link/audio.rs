@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use pods_fake::Profile;
 use pods_samples::Placed::{InCase, InEar};
+use zbus::OwnedVariant;
 
 use crate::support::audio::wire::card_named;
 use crate::support::audio::{Asked, FakeAudio, FakeProfile};
@@ -221,12 +222,12 @@ fn a_failed_ask_is_not_made_again() {
     let (mut rig, device, _audio) = rig_without_card(Profile::default());
     link(&rig, &device);
     rig.wait_audio_server("up");
-    rig.bluez().fail_calls(true);
+    rig.bluez().fail_device_calls(true);
     wait_connect(&rig, 1, PAST_GRACE.saturating_add(HANG_LIMIT));
     rig.wait_status("the failed ask counted", |status| {
         status["connect_failures_total"] == 1
     });
-    rig.bluez().fail_calls(false);
+    rig.bluez().fail_device_calls(false);
     pause(PAST_GRACE);
     assert_eq!(rig.bluez().calls(), [device.call(DeviceMethod::Connect)]);
     assert_eq!(rig.status()["connect_calls_total"], 1);
@@ -298,5 +299,30 @@ fn a_stop_during_the_grace_asks_nothing() {
     assert!(status.success(), "{status}: {}", rig.daemon().log());
     assert_eq!(rig.bluez().calls(), []);
     assert_eq!(asks_logged(&mut rig), 0);
+    rig.finish();
+}
+
+#[test]
+fn connect_for_audio_blocks_when_pairing_drops_before_call() {
+    let (mut rig, device, _audio) = rig_without_card(Profile::default());
+    link(&rig, &device);
+    rig.wait_audio_server("up");
+    rig.bluez()
+        .set_silent(&device.path, "Paired", &OwnedVariant::from(false));
+    wait_within(
+        "the blocked audio connect failure",
+        PAST_GRACE.saturating_add(HANG_LIMIT),
+        || {
+            let status = rig.status();
+            let logged = rig
+                .daemon()
+                .log()
+                .lines()
+                .any(|line| line == "bluez: Connect failed: BlueZ did not confirm pairing");
+            (status["connect_failures_total"] == 1 && logged).then_some(())
+        },
+    );
+    assert_eq!(rig.bluez().calls(), []);
+    assert_eq!(rig.status()["connect_calls_total"], 1);
     rig.finish();
 }

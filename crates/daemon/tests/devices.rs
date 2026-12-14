@@ -258,7 +258,7 @@ mod tests {
     #[test]
     fn a_call_bluez_refuses_raises_the_failure_counter_only() {
         let (rig, device) = Rig::with_known_pods();
-        rig.bluez().fail_calls(true);
+        rig.bluez().fail_device_calls(true);
         let before = rig.status();
         let mut client = Proto1::connect(rig.session());
         assert_eq!(outcome(&client.ask(&do_request(1, "connect"))), "sent");
@@ -279,7 +279,7 @@ mod tests {
     #[test]
     fn a_call_bluez_never_answers_does_not_block_status() {
         let (rig, device) = Rig::with_known_pods();
-        rig.bluez().hold_replies(true);
+        rig.bluez().hold_device_calls(true);
         let mut client = Proto1::connect(rig.session());
         assert_eq!(outcome(&client.ask(&do_request(1, "connect"))), "sent");
         wait_for("the connect call at the fake BlueZ", || {
@@ -298,7 +298,7 @@ mod tests {
     #[test]
     fn a_fifth_unanswered_call_fails_at_once() {
         let (rig, _device) = Rig::with_known_pods();
-        rig.bluez().hold_replies(true);
+        rig.bluez().hold_device_calls(true);
         let mut client = Proto1::connect(rig.session());
         for id in 1..=CALLS_IN_FLIGHT_MAX {
             assert_eq!(outcome(&client.ask(&do_request(id, "connect"))), "sent");
@@ -334,6 +334,23 @@ mod tests {
         }
         pause(QUIET);
         assert_eq!(rig.bluez().calls(), []);
+        rig.finish();
+    }
+
+    #[test]
+    fn do_connect_blocks_when_pairing_drops_before_call() {
+        let (mut rig, device) = Rig::with_known_pods();
+        rig.bluez()
+            .set_silent(&device.path, "Paired", &OwnedVariant::from(false));
+        let mut client = Proto1::connect(rig.session());
+        assert_eq!(outcome(&client.ask(&do_request(1, "connect"))), "sent");
+        rig.wait_logged("bluez: Connect failed: BlueZ did not confirm pairing");
+        let failed = rig.wait_status("the blocked connect counted", |status| {
+            total(status, "connect_failures_total") == 1
+        });
+        assert_eq!(total(&failed, "connect_calls_total"), 1);
+        assert_eq!(rig.bluez().calls(), []);
+        rig.no_dial_for(QUIET);
         rig.finish();
     }
 }

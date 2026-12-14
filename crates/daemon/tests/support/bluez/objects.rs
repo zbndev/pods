@@ -19,6 +19,24 @@ use super::{
 
 const ADAPTER_PREFIX: &str = "/org/bluez/";
 
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum FaultScope {
+    #[default]
+    Off,
+    All,
+    Recorded,
+}
+
+impl FaultScope {
+    fn applies(self, recorded: bool) -> bool {
+        match self {
+            Self::Off => false,
+            Self::All => true,
+            Self::Recorded => recorded,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Objects {
     pub(super) adapters: Vec<Adapter>,
@@ -29,8 +47,8 @@ pub(super) struct Objects {
     edges: Vec<Edge>,
     /// Each call recorded with when it reached the fake.
     calls: Vec<(Instant, Call)>,
-    hold: bool,
-    fail: bool,
+    hold: FaultScope,
+    fail: FaultScope,
     pub(super) fail_paired_read: bool,
     /// When each `GetManagedObjects` call reached the fake, held ones included.
     sweeps: Vec<Instant>,
@@ -49,6 +67,7 @@ pub(super) struct Device {
     uuids: Vec<String>,
     connected: bool,
     paired: bool,
+    bonded: Option<bool>,
     modalias: Option<String>,
 }
 
@@ -127,6 +146,7 @@ impl Bluez {
             uuids: uuids.iter().map(|uuid| (*uuid).to_owned()).collect(),
             connected,
             paired: true,
+            bonded: None,
             modalias: None,
         };
         let interfaces = HashMap::from([(DEVICE_INTERFACE.to_owned(), device.properties())]);
@@ -146,38 +166,51 @@ impl Bluez {
 
     /// Changes one property of a device and emits `PropertiesChanged` for it.
     pub(crate) fn set(&self, path: &DevicePath, property: &str, value: OwnedVariant) {
-        let dropped = {
-            let mut objects = self.lock();
-            let Objects {
-                devices,
-                edges,
-                transports,
-                ..
-            } = &mut *objects;
-            let device = devices.get_mut(&path.0).expect("a device of the fake");
-            let mut dropped = Vec::new();
-            match property {
-                "Connected" => {
-                    device.connected = bool::try_from(&value).unwrap();
-                    edges.push(Edge::now(&path.0, device.address, device.connected));
-                    if !device.connected {
-                        dropped = transports.remove_device(&path.0);
-                    }
-                }
-                "UUIDs" => device.uuids = Vec::try_from(value.try_clone().unwrap()).unwrap(),
-                "Paired" => device.paired = bool::try_from(&value).unwrap(),
-                "Modalias" => {
-                    device.modalias = Some(String::try_from(value.try_clone().unwrap()).unwrap());
-                }
-                _ => {}
-            }
-            dropped
-        };
+        let dropped = self.apply_property(path, property, &value);
         // corner: a disconnect closes the device's streams, so its transports leave first
         self.transports_removed(dropped);
         let changed = HashMap::from([(property, value)]);
         let body = (DEVICE_INTERFACE, changed, Vec::<String>::new());
         self.emit(&path.0, PROPERTIES, "PropertiesChanged", &body);
+    }
+
+    /// Changes one property of a device without emitting `PropertiesChanged`, to exercise TOCTOU races.
+    pub(crate) fn set_silent(&self, path: &DevicePath, property: &str, value: &OwnedVariant) {
+        let _dropped = self.apply_property(path, property, value);
+    }
+
+    fn apply_property(
+        &self,
+        path: &DevicePath,
+        property: &str,
+        value: &OwnedVariant,
+    ) -> Vec<String> {
+        let mut objects = self.lock();
+        let Objects {
+            devices,
+            edges,
+            transports,
+            ..
+        } = &mut *objects;
+        let device = devices.get_mut(&path.0).expect("a device of the fake");
+        let mut dropped = Vec::new();
+        match property {
+            "Connected" => {
+                device.connected = bool::try_from(value).unwrap();
+                edges.push(Edge::now(&path.0, device.address, device.connected));
+                if !device.connected {
+                    dropped = transports.remove_device(&path.0);
+                }
+            }
+            "UUIDs" => device.uuids = Vec::try_from(value.try_clone().unwrap()).unwrap(),
+            "Paired" => device.paired = bool::try_from(value).unwrap(),
+            "Bonded" => device.bonded = Some(bool::try_from(value).unwrap()),
+            "Modalias" => {
+                device.modalias = Some(String::try_from(value.try_clone().unwrap()).unwrap());
+            }
+            _ => {}
+        }
+        dropped
     }
 
     /// Emits a `PropertiesChanged` for a device whose body is not the one the interface defines.
@@ -237,12 +270,38 @@ impl Bluez {
 
     /// While set, no method call is answered.
     pub(crate) fn hold_replies(&self, hold: bool) {
-        self.lock().hold = hold;
+        self.lock().hold = if hold {
+            FaultScope::All
+        } else {
+            FaultScope::Off
+        };
     }
 
     /// While set, every method call is answered with `org.bluez.Error.Failed`.
     pub(crate) fn fail_calls(&self, fail: bool) {
-        self.lock().fail = fail;
+        self.lock().fail = if fail {
+            FaultScope::All
+        } else {
+            FaultScope::Off
+        };
+    }
+
+    /// While set, recorded device/adapter calls are held while property reads still answer.
+    pub(crate) fn hold_device_calls(&self, hold: bool) {
+        self.lock().hold = if hold {
+            FaultScope::Recorded
+        } else {
+            FaultScope::Off
+        };
+    }
+
+    /// While set, recorded device/adapter calls fail while property reads still answer.
+    pub(crate) fn fail_device_calls(&self, fail: bool) {
+        self.lock().fail = if fail {
+            FaultScope::Recorded
+        } else {
+            FaultScope::Off
+        };
     }
 
     /// When each sweep reached the fake, oldest first.
@@ -344,10 +403,10 @@ impl Objects {
         if let Some(recorded) = &recorded {
             self.calls.push((Instant::now(), recorded.clone()));
         }
-        if self.hold {
+        if self.hold.applies(recorded.is_some()) {
             return Answer::Held;
         }
-        if self.fail {
+        if self.fail.applies(recorded.is_some()) {
             let failed = Message::error(&header, FAILED).build(&("Failed",)).unwrap();
             return Answer::Send(vec![failed]);
         }
@@ -436,6 +495,9 @@ impl Device {
             ),
         ]);
         properties.extend(modalias);
+        if let Some(bonded) = self.bonded {
+            properties.insert("Bonded".to_owned(), OwnedVariant::from(bonded));
+        }
         properties
     }
 }

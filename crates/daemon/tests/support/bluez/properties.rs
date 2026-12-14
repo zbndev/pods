@@ -2,7 +2,7 @@
 
 use zbus::Message;
 
-use super::{Answer, Bluez, DEVICE_INTERFACE, Objects, UNKNOWN};
+use super::{Answer, Bluez, DEVICE_INTERFACE, INVALID_ARGS, Objects};
 
 impl Bluez {
     /// Answers a `Device1` `Paired` read with an `UnknownObject` reply carrying a fixture path.
@@ -28,7 +28,7 @@ impl Objects {
             .and_then(|(_, name)| self.properties(path)?.remove(name));
         let reply = match property {
             Some(value) => Message::method_return(&header).build(&value),
-            None => Message::error(&header, UNKNOWN).build(&("No such property",)),
+            None => Message::error(&header, INVALID_ARGS).build(&("No such property",)),
         };
         Answer::Send(vec![reply.unwrap()])
     }

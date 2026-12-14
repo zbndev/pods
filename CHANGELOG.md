@@ -1,5 +1,32 @@
 # Changelog
 
+## [1.0.8] - 2026-12-14
+
+- Remove the fixed 560 px height cap from the Omarchy bar panel so AirPods
+  Pro 3 controls (including Adaptive Audio and Ear detection) fit without
+  clipping while Omarchy's `KeyboardPanel.fittedContentHeight` still clamps
+  to the available screen height on shorter displays (#123, @thisischrys).
+
+### Thanks
+
+Thanks to @thisischrys for diagnosing and fixing the Omarchy bar panel
+height clipping (#123).
+
+## [1.0.7] - 2026-12-12
+
+- Security: require BlueZ devices to be paired (and bonded on BlueZ 5.65+,
+  while remaining compatible with BlueZ <= 5.64 where `Bonded` is absent)
+  before admitting them as AirPods candidates, verify `Paired` and `Bonded`
+  before every `Device1.Connect` call, and set `BT_SECURITY_MEDIUM` on every
+  outbound AACP and DoAP L2CAP socket so unpaired nearby Bluetooth devices
+  cannot impersonate AirPods, overwrite saved keys, or hijack the default
+  microphone (#121).
+
+### Thanks
+
+Thanks to the security researcher who privately reported and reproduced
+the unpaired Bluetooth device vulnerability (#121).
+
 ## [1.0.6] - 2026-12-09
 
 - Map the AirPods Pro 2 (Lightning) AAP/UARP hardware model numbers `A2618`

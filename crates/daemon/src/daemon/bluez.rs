@@ -64,10 +64,17 @@ const ADAPTER_RULE: &str = "type='signal',sender='org.bluez',interface='org.free
 
 const UNKNOWN_METHOD: &str = "org.freedesktop.DBus.Error.UnknownMethod";
 
-const CLASSIFYING: [&str; 4] = ["Connected", "UUIDs", "ServicesResolved", "Modalias"];
+const CLASSIFYING: [&str; 6] = [
+    "Connected",
+    "UUIDs",
+    "ServicesResolved",
+    "Modalias",
+    "Paired",
+    "Bonded",
+];
 
-/// A new path's `Connected` comes before its `UUIDs`, and a kept path's `Modalias` needs a whole read, so these make it worth a read.
-const WORTH_A_READ: [&str; 3] = ["UUIDs", "ServicesResolved", "Modalias"];
+/// A new path's `Connected` comes before its `UUIDs` or `Paired`, and a kept path's `Modalias` needs a whole read, so these make it worth a read.
+const WORTH_A_READ: [&str; 5] = ["UUIDs", "ServicesResolved", "Modalias", "Paired", "Bonded"];
 
 /// Every match rule's signals, in the order the connection received them.
 type Signals = IntoStream<JoinMultiple<Vec<Peekable<MessageStream>>>>;

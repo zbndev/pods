@@ -46,6 +46,8 @@ pub struct Dial {
     pub psm: u16,
     /// The incoming MTU the child wrote before connecting, in bytes.
     pub imtu: Option<u16>,
+    /// The Bluetooth security level the child wrote before connecting (`BT_SECURITY`).
+    pub security: Option<u8>,
     pub outcome: Outcome,
 }
 
@@ -61,11 +63,26 @@ pub enum Outcome {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Violation {
-    ForeignSocket { kind: u32, protocol: u32 },
-    Unrouted { device: BdAddr, psm: u16 },
-    BadAddress { cid: u16, address_type: u8 },
-    Stranger { fd: u32 },
-    UnsupportedOption { call: &'static str, option: u32 },
+    ForeignSocket {
+        kind: u32,
+        protocol: u32,
+    },
+    Unrouted {
+        device: BdAddr,
+        psm: u16,
+    },
+    BadAddress {
+        cid: u16,
+        address_type: u8,
+    },
+    Stranger {
+        fd: u32,
+    },
+    UnsupportedOption {
+        call: &'static str,
+        level: u32,
+        option: u32,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -216,12 +233,16 @@ impl fmt::Display for Dial {
             device,
             psm,
             imtu,
+            security,
             outcome,
             ..
         } = self;
         write!(f, "connect to {} PSM {psm:#06x}", Device(*device))?;
         if let Some(imtu) = imtu {
             write!(f, " with incoming MTU {imtu}")?;
+        }
+        if let Some(security) = security {
+            write!(f, " with security level {security}")?;
         }
         f.write_str(": ")?;
         match outcome {
@@ -258,11 +279,22 @@ impl fmt::Display for Violation {
                 "connect on descriptor {fd} with an L2CAP address: the trap did not hand out that socket, answered {}",
                 Name(Errno::BADF)
             ),
-            Self::UnsupportedOption { call, option } => write!(
-                f,
-                "{call}(SOL_L2CAP, option {option:#04x}): only L2CAP_OPTIONS is served, answered {}",
-                Name(Errno::NOPROTOOPT)
-            ),
+            Self::UnsupportedOption {
+                call,
+                level,
+                option,
+            } => match level {
+                crate::filter::SOL_BLUETOOTH => write!(
+                    f,
+                    "{call}(SOL_BLUETOOTH, option {option:#04x}): only BT_SECURITY writes are served, answered {}",
+                    Name(Errno::NOPROTOOPT)
+                ),
+                _ => write!(
+                    f,
+                    "{call}(SOL_L2CAP, option {option:#04x}): only L2CAP_OPTIONS is served, answered {}",
+                    Name(Errno::NOPROTOOPT)
+                ),
+            },
         }
     }
 }
@@ -348,6 +380,7 @@ mod tests {
             device,
             psm: 0x1001,
             imtu: None,
+            security: None,
             outcome: Outcome::Refused(Errno::CONNREFUSED),
         };
         let error = TrapError::Violations {
@@ -375,6 +408,7 @@ mod tests {
             device: fixture(0x01),
             psm: 0x001f,
             imtu: None,
+            security: None,
             outcome,
         };
         let error = TrapError::Violations {

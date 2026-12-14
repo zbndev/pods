@@ -17,6 +17,9 @@ pub(super) struct Properties {
     /// `None` when `UUIDs` is not named.
     pub(super) kind: Option<Kind>,
     pub(super) connected: Option<bool>,
+    pub(super) paired: Option<bool>,
+    /// Present on BlueZ 5.65+; absent on BlueZ <= 5.64.
+    pub(super) bonded: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,7 +58,7 @@ pub(super) struct Candidates {
 }
 
 impl Properties {
-    /// Sample input: `{"Address": <"02:00:00:00:00:01">, "UUIDs": <["74ec2172-0bad-4d01-8f77-997b2be0722a"]>, "Modalias": <"bluetooth:v004Cp2027d0000">, "Connected": <true>}`; another type reads as absent.
+    /// Sample input: `{"Address": <"02:00:00:00:00:01">, "UUIDs": <["74ec2172-0bad-4d01-8f77-997b2be0722a"]>, "Modalias": <"bluetooth:v004Cp2027d0000">, "Connected": <true>, "Paired": <true>, "Bonded": <true>}`; another type reads as absent.
     pub(super) fn read(properties: &HashMap<String, OwnedVariant>) -> Self {
         let value = |name: &str| properties.get(name).map(|value| &**value);
         let modalias = value("Modalias").and_then(|modalias| <&str>::try_from(modalias).ok());
@@ -67,6 +70,8 @@ impl Properties {
                 .and_then(lists_aap)
                 .map(|lists_aap| kind(lists_aap, modalias)),
             connected: value("Connected").and_then(|connected| bool::try_from(connected).ok()),
+            paired: value("Paired").and_then(|paired| bool::try_from(paired).ok()),
+            bonded: value("Bonded").and_then(|bonded| bool::try_from(bonded).ok()),
         }
     }
 }
@@ -138,10 +143,12 @@ impl Candidates {
         let kept = self.paths.get(&path).copied();
         let device = kept.map(|entry| entry.device).or(properties.address)?;
         let before = self.presence(device);
-        if properties
+        let pods = properties
             .kind
-            .map_or(kept.is_some(), |kind| kind == Kind::Pods)
-        {
+            .map_or(kept.is_some(), |kind| kind == Kind::Pods);
+        let paired = properties.paired.unwrap_or(kept.is_some());
+        let bonded = properties.bonded != Some(false);
+        if pods && paired && bonded {
             if kept.is_none() && self.paths.len() >= KNOWN_MAX {
                 return None;
             }
@@ -169,6 +176,8 @@ impl Candidates {
         self.paths.clear();
         for (path, properties) in devices {
             if let (Some(device), Some(Kind::Pods)) = (properties.address, properties.kind)
+                && properties.paired == Some(true)
+                && properties.bonded != Some(false)
                 && self.paths.len() < KNOWN_MAX
             {
                 let connected = properties.connected.unwrap_or(false);

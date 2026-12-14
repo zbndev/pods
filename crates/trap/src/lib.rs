@@ -110,6 +110,12 @@ impl Trap {
             .update(|state| state.refuse_l2cap_option_writes = true);
     }
 
+    /// Refuses `BT_SECURITY` writes with `EACCES`.
+    pub fn refuse_security_writes(&self) {
+        self.shared
+            .update(|state| state.refuse_security_writes = true);
+    }
+
     /// Waits until at least `count` dials were trapped and returns them all.
     pub fn wait_dials(&self, count: usize, deadline: Duration) -> Result<Vec<Dial>, TrapError> {
         let started = Instant::now();

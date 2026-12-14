@@ -28,6 +28,7 @@ const OBJECT_MANAGER: &str = "org.freedesktop.DBus.ObjectManager";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 const FAILED: &str = "org.bluez.Error.Failed";
 const UNKNOWN: &str = "org.freedesktop.DBus.Error.UnknownMethod";
+const INVALID_ARGS: &str = "org.freedesktop.DBus.Error.InvalidArgs";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AdapterPath(pub(crate) String);
