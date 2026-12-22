@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.0.9] - 2026-12-19
+
+- Create `$XDG_STATE_HOME/pods` (`~/.local/state/pods`) with mode `0700`
+  before `podsd.service` starts in both `packaging/package/setup-user` and
+  `packaging/install.sh` so `systemd` 254+ does not fall back to creating a
+  compatibility symlink to the `0755` `~/.config/pods` directory on fresh
+  packaged installs or installs with a pre-existing config directory
+  (#125, @GonzFC).
+
+### Thanks
+
+Thanks to @GonzFC for diagnosing and fixing the fresh-install state
+directory symlink on systemd 254+ (#125).
+
 ## [1.0.8] - 2026-12-14
 
 - Remove the fixed 560 px height cap from the Omarchy bar panel so AirPods

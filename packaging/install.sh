@@ -153,6 +153,7 @@ legacy_widget_disabled=0
 legacy_widget_disabling=0
 new_widget_attempted=0
 podsd_touched=0
+created_state_dir=0
 
 atomic_link() {
     local link_tmp move_error='' result=1
@@ -259,6 +260,7 @@ rollback() {
         units daemon-reload
         if ((prior_active)); then units restart podsd.service; fi
     fi
+    if ((created_state_dir && prior_active == 0)); then rmdir -- "$state_home/pods" 2>/dev/null || true; fi
     if ((legacy_disabled && legacy_enabled)); then units enable librepods.service; fi
     if ((legacy_disabled && legacy_active)); then units start librepods.service; fi
     if ((published)); then rm -rf -- "$version_dir"; fi
@@ -400,6 +402,12 @@ if command -v omarchy >/dev/null && [[ -d $omarchy_dir ]]; then
             fail 'Omarchy could not enable superwhisper.pods'
         fi
     fi
+fi
+# Create the state directory before podsd starts, or systemd symlinks it to an existing 0755 config directory.
+if ! exists "$state_home/pods"; then
+    mkdir -p -- "$state_home"
+    mkdir -m 0700 -- "$state_home/pods"
+    created_state_dir=1
 fi
 podsd_touched=1
 units daemon-reload

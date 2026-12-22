@@ -56,7 +56,19 @@ case "$2" in
             remove_state "$units/$3.enabled"
         fi
         ;;
-    start|restart) touch "$units/$3.active" ;;
+    start|restart)
+        if [ "$3" = podsd.service ]; then
+            state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/pods"
+            if [ -L "$state_dir" ]; then
+                printf 'symlink\n' > "$units/podsd.service.state-dir"
+            elif [ -d "$state_dir" ]; then
+                stat -c '%a' -- "$state_dir" > "$units/podsd.service.state-dir"
+            else
+                printf 'missing\n' > "$units/podsd.service.state-dir"
+            fi
+        fi
+        touch "$units/$3.active"
+        ;;
     stop) remove_state "$units/$3.active" ;;
     show)
         # Answers show -p FragmentPath --value UNIT with the first unit file on the user search path.

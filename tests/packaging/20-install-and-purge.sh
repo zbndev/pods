@@ -279,3 +279,23 @@ mv -f -- "$fixture/saved.bashrc" "$HOME/.bashrc"
 mv -f -- "$fixture/saved.zshrc" "$HOME/.zshrc"
 remove_fixture_file "$fixture/partial.bashrc"
 remove_fixture_file "$fixture/partial.zshrc"
+
+printf '%s\n' 'Testing that install creates a 0700 state directory before podsd starts'
+if [[ -d $XDG_STATE_HOME/pods ]]; then remove_fixture_tree "$XDG_STATE_HOME/pods"; fi
+mkdir -p -- "$XDG_CONFIG_HOME/pods"
+rm -f -- "$XDG_RUNTIME_DIR/podsd.service.state-dir"
+expect_error 'failed health check' "$failed/install.sh"
+[[ $(< "$XDG_RUNTIME_DIR/podsd.service.state-dir") == 700 ]]
+[[ ! -e $XDG_STATE_HOME/pods && ! -L $XDG_STATE_HOME/pods ]]
+rm -f -- "$XDG_RUNTIME_DIR/podsd.service.state-dir"
+"$install" --binary "$fixture/pods-good" > result.log 2>&1
+[[ $(< "$XDG_RUNTIME_DIR/podsd.service.state-dir") == 700 ]]
+[[ -d $XDG_STATE_HOME/pods && ! -L $XDG_STATE_HOME/pods && $(stat -c %a -- "$XDG_STATE_HOME/pods") == 700 ]]
+"$uninstall" --purge > result.log 2>&1
+[[ ! -e $XDG_STATE_HOME/pods && ! -e $XDG_CONFIG_HOME/pods ]]
+
+printf '%s\n' 'Testing that a failed install keeps a state directory it did not create'
+mkdir -m 0700 -- "$XDG_STATE_HOME/pods"
+expect_error 'failed health check' "$failed/install.sh"
+[[ -d $XDG_STATE_HOME/pods && ! -L $XDG_STATE_HOME/pods && $(stat -c %a -- "$XDG_STATE_HOME/pods") == 700 ]]
+remove_fixture_tree "$XDG_STATE_HOME/pods"

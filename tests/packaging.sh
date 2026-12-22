@@ -101,6 +101,16 @@ case "$2" in
     is-active|is-enabled) test -f "$XDG_RUNTIME_DIR/$4.${2#is-}" ;;
     enable) touch "$XDG_RUNTIME_DIR/$3.enabled" ;;
     start|restart)
+        if [ "$3" = podsd.service ]; then
+            state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/pods"
+            if [ -L "$state_dir" ]; then
+                printf 'symlink\n' > "$XDG_RUNTIME_DIR/podsd.service.state-dir"
+            elif [ -d "$state_dir" ]; then
+                stat -c '%a' -- "$state_dir" > "$XDG_RUNTIME_DIR/podsd.service.state-dir"
+            else
+                printf 'missing\n' > "$XDG_RUNTIME_DIR/podsd.service.state-dir"
+            fi
+        fi
         readlink "$XDG_DATA_HOME/pods/app/current" >> "$TEST_COMMANDS" || true
         touch "$XDG_RUNTIME_DIR/$3.active"
         ;;

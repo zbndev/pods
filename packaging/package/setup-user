@@ -231,6 +231,11 @@ enable_once() {
 }
 
 start_daemon() {
+    # Create the state directory before podsd starts, or systemd symlinks it to the 0755 config directory.
+    if ! exists "$state_home/pods"; then
+        mkdir -p -- "$state_home"
+        mkdir -m 0700 -- "$state_home/pods"
+    fi
     if ((restart_daemon)); then
         systemctl --user restart podsd.service
     else
