@@ -2,6 +2,7 @@
 
 mod audio_ask;
 mod case;
+mod disconnects;
 mod keepalive;
 mod reader;
 mod reports;
@@ -18,8 +19,8 @@ use std::time::Duration;
 use pods_core::case_memory::CaseMemory;
 use pods_core::command::{Command, Outcome};
 use pods_core::link::{
-    Action, Call, DeviceAction, End, Event, Machine, Phase, STATE_POPULATED_LINE, SavedKeys,
-    Signal, Ticket, phase_change_line,
+    Action, Call, End, Event, Machine, Phase, STATE_POPULATED_LINE, SavedKeys, Signal, Ticket,
+    phase_change_line,
 };
 use pods_core::policy::audio::{AudioFact, AudioRequest, server_after};
 use pods_core::policy::notices::Notice;
@@ -42,6 +43,7 @@ use zeroize::Zeroizing;
 
 use super::hub::Hub;
 use super::{MAX_CONNECTIONS, audio, case_file, dictation, keys, log, media, mic, notify, sleep};
+pub(super) use disconnects::DisconnectReason;
 pub(super) use reader::Open;
 
 /// From aacp.rs in librepods-org/librepods pull request 655; a connect waits this long at most.
@@ -62,7 +64,6 @@ pub(super) const STOP_WAIT_MS: u64 = MIC_EXIT_MS + 500;
 const CONNECT_THREAD: &str = "link-connect";
 
 const EXIT_BEFORE_RESTORE_LINE: &str = "mic: exit before restore";
-const EXIT_UPLINK_RUNNING_LINE: &str = "mic: exit with the uplink running, the sink is playing";
 const DECODER_RESET_LINE: &str = "mic: decoder reset";
 const RECORDER_LINKED_LINE: &str = "mic: recorder linked";
 
@@ -73,6 +74,7 @@ pub(super) enum DeviceEvent {
     Gone(BdAddr),
     Lost,
     CallFailed(Call),
+    DisconnectReason(BdAddr, DisconnectReason),
 }
 
 #[derive(Debug)]
@@ -235,6 +237,10 @@ struct Driver {
     mic_span_start: Option<MicCounts>,
     /// The Unix second the kept case is dated and aged by.
     unix_now: fn() -> u64,
+    /// Recent BlueZ 5.83+ `Device1.Disconnected` classification awaiting its `DeviceDown`.
+    disconnect_reason: Option<(BdAddr, DisconnectReason, Duration)>,
+    /// Tentative hold set on `DeviceDown` while worn when no `Disconnected` signal arrived yet.
+    unrequested_hold: Option<(BdAddr, Duration)>,
 }
 
 /// A shutdown held until the uplink's exit is done or `by` passes, on the clock of `started`.
@@ -273,6 +279,8 @@ impl Driver {
             resets: 0,
             mic_span_start: None,
             unix_now: case_file::unix_now,
+            disconnect_reason: None,
+            unrequested_hold: None,
         }
     }
 
@@ -312,7 +320,14 @@ impl Driver {
 
     fn take(&mut self, input: Input) {
         match input {
-            Input::Device(device) => self.step(device.event()),
+            Input::Device(DeviceEvent::DisconnectReason(device, reason)) => {
+                self.take_disconnect_reason(device, reason);
+            }
+            Input::Device(device) => {
+                if let Some(event) = device.event() {
+                    self.step(event);
+                }
+            }
             Input::Opened(device, channel) => match Open::watch(channel) {
                 Ok(open) => {
                     self.channel = Some(open);
@@ -433,11 +448,7 @@ impl Driver {
             return Some(exit.done);
         }
         if self.started.elapsed() >= exit.by {
-            log(if self.policy.mic_stop_waits() {
-                EXIT_UPLINK_RUNNING_LINE
-            } else {
-                EXIT_BEFORE_RESTORE_LINE
-            });
+            log(EXIT_BEFORE_RESTORE_LINE);
             return Some(exit.done);
         }
         self.exit = Some(exit);
@@ -448,7 +459,7 @@ impl Driver {
     fn step(&mut self, event: Event<'_>) {
         let before = self.machine.phase();
         let last = self.hub.state();
-        // BlueZ gives no reason, so an unrequested drop holds reconnects if the buds were worn at link loss.
+        // Without a BlueZ 5.83+ non-local `Disconnected` reason, an unrequested drop while worn holds reconnects.
         let external_disconnect = matches!(event, Event::DeviceDown(device)
             if self.machine.unrequested_down_while_worn(device, &last));
         let mut next = last.clone();
@@ -456,13 +467,7 @@ impl Driver {
         let actions = self.machine.step(&mut next, event, now);
         self.prefer_case_advert(&mut next, now);
         reports::log_asked_again(before, &actions, &next);
-        if external_disconnect
-            || actions.iter().any(|action| {
-                matches!(action, Action::Call { call, .. } if call.action == DeviceAction::Disconnect)
-            })
-        {
-            self.policy.manual_disconnect();
-        }
+        self.apply_disconnect_policy(event, external_disconnect, now);
         self.log_progress(before, &next);
         let mut facts = Vec::new();
         for action in &actions {
@@ -496,6 +501,12 @@ impl Driver {
         {
             self.policy.manual_disconnect();
         }
+        let worn_call = if event == Event::Tick && self.exit.is_none() {
+            let connect = self.policy.worn_drop_due(&next, now);
+            self.worn_connect(&mut next, connect)
+        } else {
+            None
+        };
         let audio_ask = self.audio_ask(&mut next);
         self.policy.show_mic(&mut next);
         self.fold(&last, &mut next, event == Event::Tick);
@@ -503,10 +514,24 @@ impl Driver {
         for action in actions {
             self.execute(action);
         }
+        if let Some((device, call)) = worn_call {
+            self.policy.connect_attempted(now);
+            self.call(device, call, true, false);
+        }
         if let Some((device, call)) = audio_ask {
             self.call(device, call, false, true);
         }
         self.route_effects(effects);
+    }
+
+    fn worn_connect(&self, next: &mut State, connect: Option<BdAddr>) -> Option<(BdAddr, Call)> {
+        let worn_call = connect.and_then(|device| self.machine.connect_when_worn(next, device));
+        if connect.is_some() && worn_call.is_none() {
+            log(&format!(
+                "{WORN_NO_CONNECT_LINE}: the link is busy or BlueZ does not know the device"
+            ));
+        }
+        worn_call
     }
 
     /// A fact from outside the link machine: the server reading and the policy fold it in, then the policy steps on that state.
@@ -522,13 +547,7 @@ impl Driver {
             None
         };
         let connect = connect.filter(|_| self.exit.is_none());
-        let worn_call =
-            connect.and_then(|device| self.machine.connect_when_worn(&mut next, device));
-        if connect.is_some() && worn_call.is_none() {
-            log(&format!(
-                "{WORN_NO_CONNECT_LINE}: the link is busy or BlueZ does not know the device"
-            ));
-        }
+        let worn_call = self.worn_connect(&mut next, connect);
         let mut effects = self.policy.step(&next, fact, now);
         if next != last {
             effects.extend(self.policy.step(&next, Fact::Changed, now));
@@ -743,13 +762,14 @@ async fn next_of(
 }
 
 impl DeviceEvent {
-    fn event(self) -> Event<'static> {
+    fn event(self) -> Option<Event<'static>> {
         match self {
-            Self::Up(device) => Event::DeviceUp(device),
-            Self::Down(device) => Event::DeviceDown(device),
-            Self::Gone(device) => Event::DeviceGone(device),
-            Self::Lost => Event::BluezLost,
-            Self::CallFailed(call) => Event::CallFailed(call),
+            Self::Up(device) => Some(Event::DeviceUp(device)),
+            Self::Down(device) => Some(Event::DeviceDown(device)),
+            Self::Gone(device) => Some(Event::DeviceGone(device)),
+            Self::Lost => Some(Event::BluezLost),
+            Self::CallFailed(call) => Some(Event::CallFailed(call)),
+            Self::DisconnectReason(..) => None,
         }
     }
 }

@@ -1,8 +1,10 @@
-//! Shows the policy's notices on the desktop through the stock `omarchy notification send`, one run at a time.
+//! Shows the policy's notices on the desktop through `omarchy notification send`, falling back to `org.freedesktop.Notifications` over the session bus, one run at a time.
 
+use std::collections::HashMap;
 use std::fmt::Display;
-use std::future::poll_fn;
+use std::future::{Future, poll_fn};
 use std::io::{self, ErrorKind};
+use std::ops::ControlFlow;
 use std::pin::{Pin, pin};
 use std::process::{ExitStatus, Stdio};
 use std::task::Poll;
@@ -14,8 +16,10 @@ use tokio::process::{Child, Command};
 use tokio::sync::mpsc::{self, error::TrySendError};
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
+use zbus::{Connection, Variant};
 
+use super::dbus;
 use super::link::STOP_WAIT_MS;
 use super::log;
 
@@ -38,16 +42,44 @@ const ARGS: [&str; 6] = [
     "\u{f025}",
 ];
 
+const DBUS_NAME: &str = "org.freedesktop.Notifications";
+const DBUS_PATH: &str = "/org/freedesktop/Notifications";
+const DBUS_INTERFACE: &str = "org.freedesktop.Notifications";
+const DBUS_APP_NAME: &str = "AirPods";
+const DBUS_APP_ICON: &str = "audio-headphones";
+const DBUS_REPLACES_ID: u32 = 0;
+const DBUS_EXPIRE_TIMEOUT: i32 = -1;
+const DBUS_SERVICE_UNKNOWN: &str = "org.freedesktop.DBus.Error.ServiceUnknown";
+const DBUS_NAME_HAS_NO_OWNER: &str = "org.freedesktop.DBus.Error.NameHasNoOwner";
+
 const QUEUE_FULL: &str = "notify: queue full";
-const NOT_FOUND: &str = "notify: omarchy not found";
+const NOT_FOUND: &str = "notify: omarchy not found and no D-Bus notification service";
 const FAILED: &str = "notify: omarchy failed";
 const HUNG: &str = "notify: omarchy hung and was killed";
+const DBUS_FAILED: &str = "notify: D-Bus notification failed";
+const DBUS_HUNG: &str = "notify: D-Bus notification timed out";
+const BUS_NOT_READY: &str = "notify: omarchy not found and the session bus is not ready";
 
-/// How one run of the program ended.
-enum Run {
-    Exited(io::Result<ExitStatus>),
+/// The session bus state handed from `session_bus` to the notifier for its freedesktop fallback.
+#[derive(Clone)]
+pub(super) enum SessionBus {
+    Pending,
+    Connected(Connection),
+    Unavailable,
+}
+
+/// How one bounded wait ended before or at its deadline.
+enum Bounded<T> {
+    Done(T),
     Hung,
     Stopped,
+}
+
+/// How one attempt to launch `omarchy` ended.
+enum Launch {
+    Started(Child),
+    NotFound,
+    Failed,
 }
 
 /// The failure lines already logged, each logged once per daemon life.
@@ -80,10 +112,27 @@ pub(super) fn offer(notices: &mpsc::Sender<Notice>, notice: Notice) {
     }
 }
 
+/// Spawns the notifier task and returns its notice queue, session-bus handle, stop trigger and join handle.
+pub(super) fn spawn(
+    prefs: watch::Receiver<Prefs>,
+) -> (
+    mpsc::Sender<Notice>,
+    watch::Sender<SessionBus>,
+    oneshot::Sender<()>,
+    JoinHandle<()>,
+) {
+    let (notices, queue) = queue();
+    let (bus_tx, bus_rx) = watch::channel(SessionBus::Pending);
+    let (stop_tx, stop_rx) = oneshot::channel();
+    let handle = tokio::spawn(run(queue, prefs, bus_rx, stop_rx));
+    (notices, bus_tx, stop_tx, handle)
+}
+
 /// Shows each notice in turn, dropping it while `prefs` has notices off, until `stop` fires or its sender is dropped.
-pub(super) async fn run(
+async fn run(
     mut notices: mpsc::Receiver<Notice>,
     prefs: watch::Receiver<Prefs>,
+    mut session_bus: watch::Receiver<SessionBus>,
     mut stop: oneshot::Receiver<()>,
 ) {
     let mut said = Said::default();
@@ -92,22 +141,30 @@ pub(super) async fn run(
         if !prefs.borrow().notifications {
             continue;
         }
-        let Some(mut child) = start(notice, &mut said) else {
-            continue;
-        };
-        match wait(&mut child, &mut stop).await {
-            Run::Exited(Ok(status)) if status.success() => {}
-            Run::Exited(Ok(status)) => said.once(FAILED, Some(&status)),
-            Run::Exited(Err(error)) => said.once(FAILED, Some(&error)),
-            Run::Hung => {
-                // Kills and reaps; an error is a run already reaped, which is the end wanted.
-                child.kill().await.ok();
-                said.once(HUNG, None);
+        match start(notice, &mut said) {
+            Launch::Started(mut child) => match wait(&mut child, &mut stop).await {
+                Bounded::Done(Ok(status)) if status.success() => {}
+                Bounded::Done(Ok(status)) => said.once(FAILED, Some(&status)),
+                Bounded::Done(Err(error)) => said.once(FAILED, Some(&error)),
+                Bounded::Hung => {
+                    // Kills and reaps; an error is a run already reaped, which is the end wanted.
+                    child.kill().await.ok();
+                    said.once(HUNG, None);
+                }
+                Bounded::Stopped => {
+                    child.kill().await.ok();
+                    return;
+                }
+            },
+            Launch::NotFound => {
+                if send_dbus(notice, &prefs, &mut session_bus, &mut stop, &mut said)
+                    .await
+                    .is_break()
+                {
+                    return;
+                }
             }
-            Run::Stopped => {
-                child.kill().await.ok();
-                return;
-            }
+            Launch::Failed => {}
         }
     }
 }
@@ -143,8 +200,8 @@ async fn next(
     .await
 }
 
-/// One run for `notice`, or none with the reason logged.
-fn start(notice: Notice, said: &mut Said) -> Option<Child> {
+/// One run for `notice`, or whether `omarchy` was missing or failed to launch.
+fn start(notice: Notice, said: &mut Said) -> Launch {
     let spawned = Command::new(PROGRAM)
         .args(ARGS)
         .arg(notice.title())
@@ -156,44 +213,148 @@ fn start(notice: Notice, said: &mut Said) -> Option<Child> {
         .kill_on_drop(true)
         .spawn();
     match spawned {
-        Ok(child) => Some(child),
-        Err(error) if error.kind() == ErrorKind::NotFound => {
-            said.once(NOT_FOUND, None);
-            None
-        }
+        Ok(child) => Launch::Started(child),
+        Err(error) if error.kind() == ErrorKind::NotFound => Launch::NotFound,
         Err(error) => {
             said.once(FAILED, Some(&error));
-            None
+            Launch::Failed
         }
     }
 }
 
+/// Sends `notice` through `org.freedesktop.Notifications` inside `NOTIFY_WAIT_MS`, or logs once why it could not.
+async fn send_dbus(
+    notice: Notice,
+    prefs: &watch::Receiver<Prefs>,
+    session_bus: &mut watch::Receiver<SessionBus>,
+    stop: &mut oneshot::Receiver<()>,
+    said: &mut Said,
+) -> ControlFlow<()> {
+    let started = Instant::now();
+    let budget = Duration::from_millis(NOTIFY_WAIT_MS);
+    let connection = match wait_bus(session_bus, budget, stop).await {
+        Bounded::Done(Some(connection)) => connection,
+        Bounded::Done(None) => {
+            if prefs.borrow().notifications {
+                said.once(NOT_FOUND, None);
+            }
+            return ControlFlow::Continue(());
+        }
+        Bounded::Hung => {
+            if prefs.borrow().notifications {
+                said.once(BUS_NOT_READY, None);
+            }
+            return ControlFlow::Continue(());
+        }
+        Bounded::Stopped => return ControlFlow::Break(()),
+    };
+    // Re-checked after `wait_bus`, so turning notifications off during startup drops the queued notice.
+    if !prefs.borrow().notifications {
+        return ControlFlow::Continue(());
+    }
+    let remaining = budget.saturating_sub(started.elapsed());
+    let actions: &[&str] = &[];
+    let hints: HashMap<&str, Variant<'_>> = HashMap::new();
+    let body = (
+        DBUS_APP_NAME,
+        DBUS_REPLACES_ID,
+        DBUS_APP_ICON,
+        notice.title(),
+        notice.message(),
+        actions,
+        hints,
+        DBUS_EXPIRE_TIMEOUT,
+    );
+    let call = connection.call_method(
+        Some(DBUS_NAME),
+        DBUS_PATH,
+        Some(DBUS_INTERFACE),
+        "Notify",
+        &body,
+    );
+    match until(remaining, call, stop).await {
+        Bounded::Done(Ok(_)) => ControlFlow::Continue(()),
+        Bounded::Done(Err(error)) => {
+            let reason = dbus::failure(&error);
+            if reason == DBUS_SERVICE_UNKNOWN || reason == DBUS_NAME_HAS_NO_OWNER {
+                said.once(NOT_FOUND, None);
+            } else {
+                said.once(DBUS_FAILED, Some(&reason));
+            }
+            ControlFlow::Continue(())
+        }
+        Bounded::Hung => {
+            said.once(DBUS_HUNG, None);
+            ControlFlow::Continue(())
+        }
+        Bounded::Stopped => ControlFlow::Break(()),
+    }
+}
+
+/// Waits for `session_bus` to leave `Pending` within `limit` or until `stop`.
+async fn wait_bus(
+    session_bus: &mut watch::Receiver<SessionBus>,
+    limit: Duration,
+    stop: &mut oneshot::Receiver<()>,
+) -> Bounded<Option<Connection>> {
+    until(
+        limit,
+        async {
+            loop {
+                let current = session_bus.borrow_and_update().clone();
+                match current {
+                    SessionBus::Connected(connection) => return Some(connection),
+                    SessionBus::Unavailable => return None,
+                    SessionBus::Pending => {
+                        if session_bus.changed().await.is_err() {
+                            return None;
+                        }
+                    }
+                }
+            }
+        },
+        stop,
+    )
+    .await
+}
+
 /// The run's exit within `NOTIFY_WAIT_MS`, unless the daemon stops first.
-async fn wait(child: &mut Child, stop: &mut oneshot::Receiver<()>) -> Run {
-    let mut exited = pin!(timeout(Duration::from_millis(NOTIFY_WAIT_MS), child.wait()));
+async fn wait(
+    child: &mut Child,
+    stop: &mut oneshot::Receiver<()>,
+) -> Bounded<io::Result<ExitStatus>> {
+    until(Duration::from_millis(NOTIFY_WAIT_MS), child.wait(), stop).await
+}
+
+/// Drives `work` within `limit` or until `stop`.
+async fn until<T>(
+    limit: Duration,
+    work: impl Future<Output = T>,
+    stop: &mut oneshot::Receiver<()>,
+) -> Bounded<T> {
+    let mut work = pin!(timeout(limit, work));
     poll_fn(|context| {
         if Pin::new(&mut *stop).poll(context).is_ready() {
-            return Poll::Ready(Run::Stopped);
+            return Poll::Ready(Bounded::Stopped);
         }
-        exited
-            .as_mut()
+        work.as_mut()
             .poll(context)
-            .map(|waited| waited.map_or(Run::Hung, Run::Exited))
+            .map(|waited| waited.map_or(Bounded::Hung, Bounded::Done))
     })
     .await
 }
 
 #[cfg(test)]
 mod tests {
-    //! Support tests: the program and its arguments pinned to the C++ daemon's `Notifier`, and the wait for a run on a paused clock.
+    //! Support tests: the program and its arguments pinned to the C++ daemon's `Notifier`, and the waits on a paused clock.
 
     use std::time::Duration;
 
     use tokio::process::Command;
-    use tokio::sync::oneshot;
+    use tokio::sync::{oneshot, watch};
     use tokio::time::Instant;
 
-    use super::{Run, wait};
+    use super::{Bounded, SessionBus, wait, wait_bus};
     use crate::daemon::paused::on_paused_clock;
 
     /// `NOTIFY_WAIT_MS`, written out so a drifted wait goes red.
@@ -210,8 +371,33 @@ mod tests {
             let (_stop, mut stopped) = oneshot::channel();
             let started = Instant::now();
             let run = wait(&mut child, &mut stopped).await;
-            assert!(matches!(run, Run::Hung), "the run ended otherwise");
+            assert!(matches!(run, Bounded::Hung), "the run ended otherwise");
             assert_eq!(started.elapsed(), NOTIFY_WAIT);
+        });
+    }
+
+    #[test]
+    fn a_pending_bus_times_out_after_the_wait() {
+        on_paused_clock(async {
+            let (_tx, mut rx) = watch::channel(SessionBus::Pending);
+            let (_stop, mut stopped) = oneshot::channel();
+            let started = Instant::now();
+            let waited = wait_bus(&mut rx, NOTIFY_WAIT, &mut stopped).await;
+            assert!(matches!(waited, Bounded::Hung), "the wait ended otherwise");
+            assert_eq!(started.elapsed(), NOTIFY_WAIT);
+        });
+    }
+
+    #[test]
+    fn a_stop_cancels_the_pending_bus_wait_at_once() {
+        on_paused_clock(async {
+            let (_tx, mut rx) = watch::channel(SessionBus::Pending);
+            let (stop, mut stopped) = oneshot::channel();
+            stop.send(()).unwrap();
+            let started = Instant::now();
+            let waited = wait_bus(&mut rx, NOTIFY_WAIT, &mut stopped).await;
+            assert!(matches!(waited, Bounded::Stopped), "the wait did not stop");
+            assert_eq!(started.elapsed(), Duration::ZERO);
         });
     }
 }

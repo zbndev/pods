@@ -151,6 +151,14 @@ pub(super) async fn serve(connection: &Connection, hub: Hub) {
 }
 
 async fn run(connection: &Connection, hub: Hub) -> zbus::Result<()> {
+    let icon_theme_path = tokio::task::spawn_blocking(item::resolve_icon_theme_path)
+        .await
+        .unwrap_or_else(|error| {
+            log(&format!(
+                "desktop tray: cannot resolve IconThemePath: {error}"
+            ));
+            String::new()
+        });
     let mut updates = hub.subscribe();
     let initial = updates.borrow_and_update().clone();
     let (outcomes_tx, outcomes) = mpsc::channel(OUTCOME_QUEUE_CAPACITY);
@@ -162,7 +170,9 @@ async fn run(connection: &Connection, hub: Hub) -> zbus::Result<()> {
     objects
         .at(MENU_PATH, Menu::new(commands.clone(), &initial))
         .await?;
-    objects.at(ITEM_PATH, Item::new(commands, &initial)).await?;
+    objects
+        .at(ITEM_PATH, Item::new(commands, &initial, icon_theme_path))
+        .await?;
     both(
         async {
             if let Err(error) = announce(connection, updates).await {

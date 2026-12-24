@@ -25,6 +25,10 @@ mod pairs;
 mod wear;
 
 #[cfg(test)]
+#[path = "adverts/worn_drop.rs"]
+mod worn_drop;
+
+#[cfg(test)]
 mod tests {
     use std::fs;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

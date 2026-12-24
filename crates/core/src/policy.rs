@@ -20,7 +20,7 @@ use pods_proto::uplink::UplinkState;
 use crate::link::{SavedKeys, Signal};
 use crate::state::State;
 use adverts::Adverts;
-pub use adverts::{MonitorFact, Sighting, WORN_NO_CONNECT_LINE};
+pub use adverts::{MonitorFact, Sighting, WORN_DROP_BACKOFF_MS, WORN_NO_CONNECT_LINE};
 use audio::{AudioFact, AudioRequest, Card};
 use battery::Latches;
 use dictation::Dictation;
@@ -139,8 +139,42 @@ impl Policy {
         self.adverts.read(state, sighting, active_device, now)
     }
 
+    pub fn worn_drop(&mut self, device: BdAddr, now: Duration) {
+        self.adverts.worn_drop(device, now);
+    }
+
+    #[must_use]
+    pub fn worn_drop_due(&mut self, state: &State, now: Duration) -> Option<BdAddr> {
+        self.adverts.due(state, now)
+    }
+
     pub fn manual_disconnect(&mut self) {
         self.adverts.manual_disconnect();
+    }
+
+    pub fn hold_for_disconnect(&mut self) {
+        self.adverts.hold_for_disconnect();
+    }
+
+    pub fn suspend_recovery(&mut self, device: BdAddr) {
+        self.adverts.suspend_recovery(device);
+    }
+
+    #[must_use]
+    pub fn has_suspended_recovery(&self, device: BdAddr) -> bool {
+        self.adverts.has_suspended_recovery(device)
+    }
+
+    pub fn resume_recovery(&mut self, device: BdAddr, now: Duration, from_late_reason: bool) {
+        self.adverts.resume_recovery(device, now, from_late_reason);
+    }
+
+    pub fn cancel_recovery(&mut self) {
+        self.adverts.cancel_recovery();
+    }
+
+    pub fn cancel_recovery_for(&mut self, device: BdAddr) {
+        self.adverts.cancel_recovery_for(device);
     }
 
     /// Whether adverts still hold wear-triggered reconnects after a manual disconnect.
@@ -257,7 +291,11 @@ impl Policy {
                     .take_skipped()
                     .map(|reason| Effect::Log(format!("{WORN_NO_CONNECT_LINE}: {reason}"))),
             ),
-            Fact::Monitor(_) | Fact::Mic(_) | Fact::Dictation(_) | Fact::Exit => Vec::new(),
+            Fact::Exit => {
+                self.adverts.cancel_recovery();
+                Vec::new()
+            }
+            Fact::Monitor(_) | Fact::Mic(_) | Fact::Dictation(_) => Vec::new(),
         };
         effects.extend(monitor);
         effects.extend(ducking);
@@ -349,6 +387,7 @@ impl Policy {
             .chain(self.edge.deadline())
             .chain(self.ducking.deadline())
             .chain(self.card.deadline())
+            .chain(self.adverts.deadline())
             .min()
     }
 
@@ -379,12 +418,6 @@ impl Policy {
     /// Whether logind has yet to answer this session's delay-lock request.
     pub fn set_dictation_inhibit_pending(&mut self, pending: bool) {
         self.dictation.set_inhibit_pending(pending);
-    }
-
-    /// Whether a due STOP of the uplink still waits for a quiet sink or the last bud out.
-    #[must_use]
-    pub fn mic_stop_waits(&self) -> bool {
-        self.mic.stop_waits()
     }
 
     /// What the `mic` status keys show, which the driver writes into the state before each publish.

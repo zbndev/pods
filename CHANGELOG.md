@@ -1,5 +1,43 @@
 # Changelog
 
+## [1.0.11] - 2026-12-23
+
+- Expose `IconThemePath` on the `org.kde.StatusNotifierItem` D-Bus
+  interface pointing to the installed symbolic icon directory (release
+  bundle, install prefix, `XDG_DATA_HOME`, or `XDG_DATA_DIRS`), resolved
+  once off the async runtime at tray startup with explicit error logging
+  and all three model SVGs required, so tray hosts such as Quickshell
+  display Pods icons even when started before installation (#133, by
+  @chmistdawid).
+
+### Thanks
+
+Thanks to @chmistdawid for adding `IconThemePath` support for tray icon
+fallback in hosts such as Quickshell (#133).
+
+## [1.0.10] - 2026-12-22
+
+- Reconnect worn AirPods automatically with bounded 8 s, 16 s, and 30 s
+  backoff when BlueZ 5.83+ reports a non-local `Device1.Disconnected`
+  reason (`Timeout`, `Remote`, or `Unknown`), driving retries from clock
+  deadlines when advert bytes stay unchanged, suspending retries while
+  BlueZ holds the device, and preserving manual disconnect holds on local
+  disconnects, refused `pods disconnect`, or BlueZ < 5.83 (#130, reported
+  in #127 by @mushrowan).
+- Fall back to `org.freedesktop.Notifications` over the session D-Bus when
+  `omarchy` is absent from `PATH` so battery and link notices work on
+  non-Omarchy desktops such as NixOS, GNOME, and KDE (#129, reported in
+  #127 by @mushrowan).
+- Stop an active microphone uplink immediately on `SIGTERM` and restore
+  the PipeWire sink even while audio is playing, preventing stuck uplink
+  sessions across daemon restarts while keeping the quiet-sink gate for
+  normal stop and suspend paths (#128, reported in #127 by @mushrowan).
+
+### Thanks
+
+Thanks to @mushrowan for reporting the worn-drop reconnect, SIGTERM
+uplink stop, and non-Omarchy desktop notification issues on NixOS (#127).
+
 ## [1.0.9] - 2026-12-19
 
 - Create `$XDG_STATE_HOME/pods` (`~/.local/state/pods`) with mode `0700`

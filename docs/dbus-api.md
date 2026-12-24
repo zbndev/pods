@@ -101,8 +101,14 @@ return `NoDevice` when there are none to act on.
 
 While advert intake is listening, a transition from both buds out to a bud worn
 can connect the tracked paired device if the advert reports the pods disconnected.
-Attempts are at least 30 seconds apart. A `Disconnect` command suppresses this,
-as does a BlueZ disconnect if a bud was worn when the control link went down.
+These attempts are at least 30 seconds apart. A `Disconnect` command suppresses this,
+as does a BlueZ disconnect if a bud was worn when the control link went down,
+unless BlueZ 5.83 or later gives the reason `Timeout`, `Remote` or `Unknown` for
+it. After such a drop the daemon asks BlueZ to connect 8 seconds later, and if
+no link comes up again 16 and then 30 seconds after the last attempt, while a
+bud stays worn and the adverts report the pods disconnected. After three
+attempts it waits for a link or for both buds out. A `Disconnect` command stops
+this too, even one refused with `NotConnected`.
 The hold clears when a new link comes up or the adverts show the buds back in
 the case or both buds out for at least 10 seconds.
 

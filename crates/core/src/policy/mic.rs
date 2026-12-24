@@ -46,6 +46,7 @@ pub const STOPPED_BY_THE_PODS_LINE: &str = "mic: stopped by the pods";
 pub const STOP_QUIET_LINE: &str = "mic: stop sent (quiet)";
 pub const STOP_NOT_WORN_LINE: &str = "mic: stop sent (not_worn)";
 pub const STOP_SLEEP_LINE: &str = "mic: stop sent (sleep)";
+pub const STOP_EXIT_LINE: &str = "mic: stop sent (exit)";
 /// The start of the line dating the running marker after a START, which ends `<ms> ms`.
 pub const RUNNING_AFTER_PREFIX: &str = "mic: uplink running after ";
 /// The start of the line dating the first audio after a START, which ends `<ms> ms`.
@@ -129,13 +130,14 @@ enum PendingMarker {
     RetryUntil(Duration),
 }
 
-/// Why a STOP went out, including a handoff that can stop while the sink is playing.
+/// Why a STOP went out, including a handoff or exit that can stop while the sink is playing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Word {
     Quiet,
     NotWorn,
     Sleep,
     Dictation,
+    Exit,
 }
 
 impl Word {
@@ -145,6 +147,7 @@ impl Word {
             Self::NotWorn => STOP_NOT_WORN_LINE,
             Self::Sleep => STOP_SLEEP_LINE,
             Self::Dictation => "mic: stop sent (dictation)",
+            Self::Exit => STOP_EXIT_LINE,
         }
     }
 }
@@ -456,7 +459,7 @@ impl Mic {
         }
     }
 
-    /// `off` and the exit owe the STOP to the gate with no linger, a sleep sends one at once through an open gate, and any other end of the want lingers first.
+    /// An exit stops at once even while playing, `off` owes the STOP to the gate with no linger, a sleep sends one through an open gate, and any other end of the want lingers first.
     fn running(
         &mut self,
         hold: Hold,
@@ -467,7 +470,13 @@ impl Mic {
     ) {
         let off = state.microphone.preference() == MicPref::Off;
         let in_ear = state.ear.any_in_ear();
-        let next = if off || self.exiting {
+        let next = if self.exiting {
+            Next::Stop(match (self.audio.quiet, in_ear) {
+                (true, _) => Word::Quiet,
+                (false, false) => Word::NotWorn,
+                (false, true) => Word::Exit,
+            })
+        } else if off {
             hold.owed(in_ear, self.audio.quiet, now)
         } else if self.asleep && gate::open(in_ear, self.audio.quiet).is_some() {
             Next::Stop(Word::Sleep)
@@ -485,8 +494,7 @@ impl Mic {
                 Phase::Running(hold, watch.owe())
             }
             Next::Hold(Hold::Waiting { unworn: None }) if !matches!(hold, Hold::Waiting { .. }) => {
-                let owed = off || self.exiting;
-                effects.push(log(if owed {
+                effects.push(log(if off {
                     STOP_OWED_PLAYING_LINE
                 } else {
                     STOP_WAITS_LINE
@@ -510,7 +518,7 @@ impl Mic {
             restore: match word {
                 Word::Quiet => false,
                 Word::Dictation => !self.audio.quiet,
-                Word::NotWorn | Word::Sleep => true,
+                Word::NotWorn | Word::Sleep | Word::Exit => true,
             },
             spent: None,
         }
@@ -726,11 +734,6 @@ impl Mic {
 
     pub(super) fn recording(&self) -> bool {
         self.node.recording()
-    }
-
-    /// Whether a due STOP still waits for the gate, which an exit out of its bound says in its line.
-    pub(super) fn stop_waits(&self) -> bool {
-        matches!(self.phase, Phase::Running(Hold::Waiting { .. }, ..))
     }
 
     pub(super) fn show(&self, state: &mut State) {

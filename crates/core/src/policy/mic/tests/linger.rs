@@ -127,11 +127,8 @@ fn the_linger_counts_from_the_want_and_the_grace_from_the_last_bud() {
 #[test]
 fn a_bud_taken_out_while_the_stop_waits_gets_the_grace() {
     let grace = Duration::from_millis(BUD_GRACE_MS);
-    for column in [Column::Auto, Column::Off, Column::Exit] {
-        let mut mic = Mic {
-            exiting: column == Column::Exit,
-            ..mic(phase(Kind::Waiting))
-        };
+    for column in [Column::Auto, Column::Off] {
+        let mut mic = mic(phase(Kind::Waiting));
         let mut state = linked(column);
         state.ear = EarReport::default();
         let effects = mic.step(&state, &Fact::Changed, SENT);
@@ -151,7 +148,7 @@ fn a_bud_taken_out_while_the_stop_waits_gets_the_grace() {
 
 #[test]
 fn each_stop_logs_the_word_of_the_gate_and_only_a_quiet_one_skips_the_restore() {
-    for column in [Column::Auto, Column::Off, Column::Exit] {
+    for column in [Column::Auto, Column::Off] {
         for word in [Word::Quiet, Word::NotWorn] {
             let mut state = linked(column);
             let (fact, unworn) = if word == Word::Quiet {
@@ -160,10 +157,7 @@ fn each_stop_logs_the_word_of_the_gate_and_only_a_quiet_one_skips_the_restore() 
                 state.ear = EarReport::default();
                 (Fact::Changed, Some(LEFT))
             };
-            let mut mic = Mic {
-                exiting: column == Column::Exit,
-                ..mic(Phase::Running(Hold::Waiting { unworn }, watch()))
-            };
+            let mut mic = mic(Phase::Running(Hold::Waiting { unworn }, watch()));
             assert_eq!(
                 lines(&mic.step(&state, &fact, SENT)),
                 [word.line()],
@@ -178,35 +172,62 @@ fn each_stop_logs_the_word_of_the_gate_and_only_a_quiet_one_skips_the_restore() 
 }
 
 #[test]
-fn off_and_the_exit_owe_the_stop_with_no_linger_and_only_through_the_gate() {
+fn off_owes_the_stop_through_the_gate_and_exit_stops_at_once() {
     let lingering = Hold::Lingering {
         since: SENT,
         unworn: None,
     };
-    for column in [Column::Off, Column::Exit] {
-        for from in [Hold::Wanted, Hold::Late, lingering] {
-            for (worn, quiet, sent, to, line) in [
-                (true, false, NOTHING, Kind::Waiting, STOP_OWED_PLAYING_LINE),
-                (true, true, STOP, Kind::StoppingQuiet, Word::Quiet.line()),
-                (false, false, STOP, Kind::Stopping, Word::NotWorn.line()),
-            ] {
-                let mut state = linked(column);
-                state.ear = EarReport::from_in_ear(worn, false);
-                let mut mic = Mic {
-                    exiting: column == Column::Exit,
-                    audio: Audio {
-                        quiet,
-                        ..Audio::default()
-                    },
-                    ..mic(Phase::Running(from, watch()))
-                };
-                let effects = mic.step(&state, &Fact::Changed, SENT);
-                let cell = format!("{column:?} {from:?} {worn} {quiet}");
-                assert_eq!(requests(&effects), sent, "{cell}");
-                assert_eq!(kind(mic.phase), to, "{cell}");
-                assert_eq!(lines(&effects), [line], "{cell}");
-                assert!(!effects.contains(&Effect::Exited), "{cell}");
-            }
+    let waiting = Hold::Waiting { unworn: Some(LEFT) };
+    for from in [Hold::Wanted, Hold::Late, lingering] {
+        for (worn, quiet, sent, to, line) in [
+            (true, false, NOTHING, Kind::Waiting, STOP_OWED_PLAYING_LINE),
+            (true, true, STOP, Kind::StoppingQuiet, Word::Quiet.line()),
+            (false, false, STOP, Kind::Stopping, Word::NotWorn.line()),
+        ] {
+            let mut state = linked(Column::Off);
+            state.ear = EarReport::from_in_ear(worn, false);
+            let mut mic = Mic {
+                audio: Audio {
+                    quiet,
+                    ..Audio::default()
+                },
+                ..mic(Phase::Running(from, watch()))
+            };
+            let effects = mic.step(&state, &Fact::Changed, SENT);
+            let cell = format!("Off {from:?} {worn} {quiet}");
+            assert_eq!(requests(&effects), sent, "{cell}");
+            assert_eq!(kind(mic.phase), to, "{cell}");
+            assert_eq!(lines(&effects), [line], "{cell}");
+            assert!(!effects.contains(&Effect::Exited), "{cell}");
+        }
+    }
+    for from in [Hold::Wanted, Hold::Late, lingering, waiting] {
+        for (worn, quiet, to, line, restores) in [
+            (true, false, Kind::Stopping, Word::Exit.line(), true),
+            (true, true, Kind::StoppingQuiet, Word::Quiet.line(), false),
+            (false, true, Kind::StoppingQuiet, Word::Quiet.line(), false),
+            (false, false, Kind::Stopping, Word::NotWorn.line(), true),
+        ] {
+            let mut state = linked(Column::Exit);
+            state.ear = EarReport::from_in_ear(worn, false);
+            let mut mic = Mic {
+                exiting: true,
+                audio: Audio {
+                    quiet,
+                    ..Audio::default()
+                },
+                ..mic(Phase::Running(from, watch()))
+            };
+            let effects = mic.step(&state, &Fact::Changed, SENT);
+            let cell = format!("Exit {from:?} {worn} {quiet}");
+            assert_eq!(requests(&effects), STOP, "{cell}");
+            assert_eq!(kind(mic.phase), to, "{cell}");
+            assert_eq!(lines(&effects), [line], "{cell}");
+            assert!(!effects.contains(&Effect::Exited), "{cell}");
+            let marker = Fact::Link(Signal::Uplink(UplinkState::Stopped));
+            let stopped = mic.step(&state, &marker, SENT);
+            let has_restore = stopped.contains(&Effect::Audio(AudioRequest::Restore(RestoreId(0))));
+            assert_eq!(has_restore, restores, "{cell}");
         }
     }
 }

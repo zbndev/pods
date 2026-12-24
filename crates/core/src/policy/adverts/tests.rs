@@ -1,5 +1,7 @@
 //! Support tests: when the advert monitor is wanted, and the rule that applies an advert, as tables.
 
+mod worn_drop;
+
 use std::time::Duration;
 
 use pods_proto::battery::{Batteries, Charge};

@@ -1,3 +1,6 @@
+use std::env;
+use std::path::{Path, PathBuf};
+
 use pods_core::command::{Command, NoiseTarget};
 use pods_core::state::State;
 use zbus::ObjectPath;
@@ -15,7 +18,76 @@ pub(super) const ITEM_PATH: &str = "/StatusNotifierItem";
 const PIXMAP_SIZES: [i32; 5] = [16, 22, 24, 32, 48];
 const ARGB_BYTES: usize = 4;
 const ATTENTION_ICON: &str = "battery-caution-symbolic";
+const STATUS_ICON_DIR: &str = "icons/hicolor/scalable/status";
+const ICON_FILES: [&str; 3] = [
+    "pods-buds-symbolic.svg",
+    "pods-pro-symbolic.svg",
+    "pods-max-symbolic.svg",
+];
+const DEFAULT_DATA_DIRS: [&str; 2] = ["/usr/local/share", "/usr/share"];
 type Pixmaps = Vec<(i32, i32, Vec<u8>)>;
+
+fn has_icons(directory: &Path) -> bool {
+    ICON_FILES.iter().all(|file| directory.join(file).is_file())
+}
+
+/// Candidate icon theme directories in priority order, ignoring relative XDG data entries.
+fn icon_theme_candidates(
+    exe: Option<&Path>,
+    data_home: Option<&Path>,
+    data_dirs: &[PathBuf],
+) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(root) = exe.and_then(Path::parent).and_then(Path::parent) {
+        candidates.push(root.join("icons"));
+        candidates.push(root.join("share").join(STATUS_ICON_DIR));
+    }
+    if let Some(data_home) = data_home {
+        candidates.push(data_home.join(STATUS_ICON_DIR));
+    }
+    candidates.extend(
+        data_dirs
+            .iter()
+            .filter(|directory| directory.is_absolute())
+            .map(|directory| directory.join(STATUS_ICON_DIR)),
+    );
+    candidates
+}
+
+/// The first candidate holding every model icon and a UTF-8 path, or the empty string.
+fn icon_theme_path(exe: Option<&Path>, data_home: Option<&Path>, data_dirs: &[PathBuf]) -> String {
+    for candidate in icon_theme_candidates(exe, data_home, data_dirs) {
+        if !has_icons(&candidate) {
+            continue;
+        }
+        if let Some(path) = candidate.to_str() {
+            return path.to_owned();
+        }
+        super::super::log(&format!(
+            "desktop tray: IconThemePath skips non-UTF-8 icon directory {}",
+            candidate.display()
+        ));
+    }
+    String::new()
+}
+
+pub(super) fn resolve_icon_theme_path() -> String {
+    let exe = match env::current_exe() {
+        Ok(exe) => Some(exe),
+        Err(error) => {
+            super::super::log(&format!(
+                "desktop tray: cannot locate executable for IconThemePath: {error}"
+            ));
+            None
+        }
+    };
+    let data_home = super::xdg_home("XDG_DATA_HOME", ".local/share");
+    let data_dirs: Vec<PathBuf> = match env::var_os("XDG_DATA_DIRS") {
+        Some(dirs) if !dirs.is_empty() => env::split_paths(&dirs).collect(),
+        _ => DEFAULT_DATA_DIRS.iter().map(PathBuf::from).collect(),
+    };
+    icon_theme_path(exe.as_deref(), data_home.as_deref(), &data_dirs)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Icon {
@@ -115,13 +187,15 @@ impl Presentation {
 pub(super) struct Item {
     presentation: Presentation,
     commands: Commands,
+    icon_theme_path: String,
 }
 
 impl Item {
-    pub(super) fn new(commands: Commands, state: &State) -> Self {
+    pub(super) fn new(commands: Commands, state: &State, icon_theme_path: String) -> Self {
         Self {
             presentation: Presentation::from(state),
             commands,
+            icon_theme_path,
         }
     }
 
@@ -169,6 +243,11 @@ impl Item {
     #[zbus(property(emits_changed_signal = "false"))]
     fn icon_name(&self) -> &'static str {
         self.presentation.icon.name()
+    }
+
+    #[zbus(property(emits_changed_signal = "const"))]
+    fn icon_theme_path(&self) -> &str {
+        &self.icon_theme_path
     }
 
     #[zbus(property(emits_changed_signal = "false"))]
@@ -226,7 +305,27 @@ impl Item {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsString;
+    use std::fs;
+    use std::os::unix::ffi::OsStringExt;
+    use std::path::{Path, PathBuf};
+
     use super::*;
+
+    fn write_icons(directory: &Path, files: &[&str]) {
+        fs::create_dir_all(directory).unwrap();
+        for file in files {
+            fs::write(
+                directory.join(file),
+                "<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+            )
+            .unwrap();
+        }
+    }
+
+    fn status_icons(root: &Path) -> PathBuf {
+        root.join(STATUS_ICON_DIR)
+    }
 
     #[test]
     fn every_mark_ships_every_size_with_nothing_left_over() {
@@ -253,5 +352,109 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_bundle_sibling_icons_beat_the_prefix_and_data_home() {
+        let temp = tempfile::tempdir().unwrap();
+        let exe = temp.path().join("bundle/bin/pods");
+        let sibling = temp.path().join("bundle/icons");
+        let prefix = temp.path().join("bundle/share").join(STATUS_ICON_DIR);
+        let data_home = temp.path().join("data");
+        write_icons(&sibling, &ICON_FILES);
+        write_icons(&prefix, &ICON_FILES);
+        write_icons(&status_icons(&data_home), &ICON_FILES);
+        assert_eq!(
+            icon_theme_path(Some(&exe), Some(&data_home), &[]),
+            sibling.to_str().unwrap().to_owned()
+        );
+    }
+
+    #[test]
+    fn the_prefix_icons_beat_data_home() {
+        let temp = tempfile::tempdir().unwrap();
+        let exe = temp.path().join("prefix/bin/pods");
+        let prefix = temp.path().join("prefix/share").join(STATUS_ICON_DIR);
+        let data_home = temp.path().join("data");
+        write_icons(&prefix, &ICON_FILES);
+        write_icons(&status_icons(&data_home), &ICON_FILES);
+        assert_eq!(
+            icon_theme_path(Some(&exe), Some(&data_home), &[]),
+            prefix.to_str().unwrap().to_owned()
+        );
+    }
+
+    #[test]
+    fn data_home_beats_data_dirs() {
+        let temp = tempfile::tempdir().unwrap();
+        let data_home = temp.path().join("data");
+        let data_dir = temp.path().join("usr");
+        write_icons(&status_icons(&data_home), &ICON_FILES);
+        write_icons(&status_icons(&data_dir), &ICON_FILES);
+        assert_eq!(
+            icon_theme_path(None, Some(&data_home), &[data_dir]),
+            status_icons(&data_home).to_str().unwrap().to_owned()
+        );
+    }
+
+    #[test]
+    fn a_partial_directory_is_skipped_for_a_complete_one() {
+        let temp = tempfile::tempdir().unwrap();
+        let exe = temp.path().join("bundle/bin/pods");
+        let sibling = temp.path().join("bundle/icons");
+        let data_home = temp.path().join("data");
+        write_icons(
+            &sibling,
+            &["pods-buds-symbolic.svg", "pods-pro-symbolic.svg"],
+        );
+        write_icons(&status_icons(&data_home), &ICON_FILES);
+        assert_eq!(
+            icon_theme_path(Some(&exe), Some(&data_home), &[]),
+            status_icons(&data_home).to_str().unwrap().to_owned()
+        );
+    }
+
+    #[test]
+    fn relative_data_dirs_entries_are_ignored() {
+        let temp = tempfile::tempdir().unwrap();
+        let absolute = temp.path().join("usr");
+        assert_eq!(
+            icon_theme_candidates(
+                None,
+                None,
+                &[PathBuf::from("relative/share"), absolute.clone()]
+            ),
+            vec![absolute.join(STATUS_ICON_DIR)]
+        );
+    }
+
+    #[test]
+    fn a_non_utf8_icon_directory_is_skipped_for_a_later_one() {
+        let temp = tempfile::tempdir().unwrap();
+        let bad = temp
+            .path()
+            .join(OsString::from_vec(vec![b'b', b'a', b'd', 0xff]));
+        let good = temp.path().join("data");
+        write_icons(&status_icons(&bad), &ICON_FILES);
+        write_icons(&status_icons(&good), &ICON_FILES);
+        assert!(bad.to_str().is_none());
+        assert_eq!(
+            icon_theme_path(None, Some(&bad), std::slice::from_ref(&good)),
+            status_icons(&good).to_str().unwrap().to_owned()
+        );
+    }
+
+    #[test]
+    fn missing_icons_everywhere_give_an_empty_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let exe = temp.path().join("bundle/bin/pods");
+        let data_home = temp.path().join("data");
+        let data_dir = temp.path().join("usr");
+        fs::create_dir_all(&data_home).unwrap();
+        fs::create_dir_all(&data_dir).unwrap();
+        assert_eq!(
+            icon_theme_path(Some(&exe), Some(&data_home), &[data_dir]),
+            String::new()
+        );
     }
 }

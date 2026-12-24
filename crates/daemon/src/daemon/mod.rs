@@ -137,10 +137,8 @@ async fn serve(paths: Paths) -> ExitCode {
     let hub = Hub::new(link.clone(), startup.loaded.clone().into_state());
     let (requests, watcher_requests) = mpsc::channel(link::REQUEST_QUEUE);
     let connector = connector_on(CONTROL_PSM);
-    let (notices, notice_queue) = notify::queue();
-    let (stop_notifier, notifier_stops) = oneshot::channel();
     let (prefs, prefs_changes) = watch::channel(startup.loaded);
-    let notifier = tokio::spawn(notify::run(notice_queue, prefs.subscribe(), notifier_stops));
+    let (notices, notify_bus_tx, stop_notifier, notifier) = notify::spawn(prefs.subscribe());
     let (audio_requests, audio_queue) = audio::queue();
     let (media_requests, media_queue) = media::queue();
     let tap = mic::Tap::new();
@@ -207,7 +205,12 @@ async fn serve(paths: Paths) -> ExitCode {
     let keys_writer = tokio::spawn(keys::follow(pairs, startup.keys_file, startup.stored));
     let case_writer = tokio::spawn(case_file::follow(readings, startup.case_file, startup.case));
     // After the bind, so a missing or slow bus never delays the socket or the state file.
-    let bus = tokio::spawn(session_bus(hub.clone(), link.clone(), media_queue));
+    let bus = tokio::spawn(session_bus(
+        hub.clone(),
+        link.clone(),
+        media_queue,
+        notify_bus_tx,
+    ));
     let watcher = tokio::spawn(bluez::watch(link.clone(), watcher_requests, monitor_wanted));
     let suspends = tokio::spawn(sleep::watch(link.clone(), system_bus));
     let (code, driver) = until_stopped(stop.first(), accept, follow, driver, watcher).await;
@@ -291,11 +294,20 @@ async fn claim(socket: &Path) -> Result<File, ExitCode> {
     }
 }
 
-/// The interface and the media adapter on one session connection; with no session bus neither runs.
-async fn session_bus(hub: Hub, link: mpsc::Sender<link::Input>, mut media_queue: media::Queue) {
+/// The interface, the notifier fallback and the media adapter on one session connection; with no session bus none run.
+async fn session_bus(
+    hub: Hub,
+    link: mpsc::Sender<link::Input>,
+    mut media_queue: media::Queue,
+    notify_bus: watch::Sender<notify::SessionBus>,
+) {
     let connection = match dbus::connect().await {
-        Ok(connection) => connection,
+        Ok(connection) => {
+            notify_bus.send_replace(notify::SessionBus::Connected(connection.clone()));
+            connection
+        }
         Err(error) => {
+            notify_bus.send_replace(notify::SessionBus::Unavailable);
             log(&format!("{NO_SESSION_BUS}: {}", dbus::failure(&error)));
             // Drained, so a request finds neither a full queue nor a closed one, and pauses nothing.
             media_queue.drain().await;

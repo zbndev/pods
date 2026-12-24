@@ -562,7 +562,7 @@ fn marked_out() -> Advert {
     ours(header, LOW_CASE_PAYLOAD)
 }
 
-fn wear_pods(rig: &mut Rig) -> Device {
+pub(super) fn wear_pods(rig: &mut Rig) -> Device {
     let device = rig.add_pods(Profile::default());
     rig.session().store_sample_keys(Some(device.address));
     device

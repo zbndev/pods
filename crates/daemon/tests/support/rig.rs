@@ -6,7 +6,7 @@ use std::fmt::Debug;
 use std::fs::File;
 use std::mem;
 use std::ops::{RangeBounds, RangeInclusive};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -116,6 +116,8 @@ pub(crate) struct Rig {
     /// Shared with the fake BlueZ's reaction to calls.
     devices: Arc<Mutex<Vec<Device>>>,
     prepare: Vec<Prepare>,
+    /// Runs this binary in place of the built daemon from the next start on.
+    binary: Option<PathBuf>,
     /// The next start goes through `Session::unmasked_daemon`.
     unmasked: bool,
     omarchy: Omarchy,
@@ -161,6 +163,7 @@ impl Rig {
             session_bus,
             devices: Arc::default(),
             prepare: Vec::new(),
+            binary: None,
             unmasked: false,
             omarchy,
             session,
@@ -304,6 +307,11 @@ impl Rig {
         self.prepare.push(Box::new(change));
     }
 
+    /// Runs `binary` in place of the built daemon from the next start on.
+    pub(crate) fn use_binary(&mut self, binary: &Path) {
+        self.binary = Some(binary.to_path_buf());
+    }
+
     /// Hands the daemon, once started, a relay of the system bus that `cut_system_bus` can sever.
     pub(crate) fn relay_system_bus(&mut self) {
         assert!(
@@ -369,7 +377,11 @@ impl Rig {
         let mut command = if self.unmasked {
             self.session.unmasked_daemon()
         } else {
-            self.session.command(Path::new(binary()), &["daemon"])
+            let program = self
+                .binary
+                .as_deref()
+                .unwrap_or_else(|| Path::new(binary()));
+            self.session.command(program, &["daemon"])
         };
         command
             .env(

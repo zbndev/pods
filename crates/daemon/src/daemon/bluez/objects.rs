@@ -112,6 +112,10 @@ impl Candidates {
         self.paths.contains_key(path)
     }
 
+    pub(super) fn device_of(&self, path: &str) -> Option<BdAddr> {
+        self.paths.get(path).map(|entry| entry.device)
+    }
+
     /// A connected path first; `None` when BlueZ holds no object of `device`.
     pub(super) fn path_of(&self, device: BdAddr) -> Option<&str> {
         let mut paths = self

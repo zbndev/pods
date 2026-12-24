@@ -164,6 +164,12 @@ impl Bluez {
         DevicePath(path)
     }
 
+    /// Emits a BlueZ 5.83+ `org.bluez.Device1.Disconnected(reason, message)` signal for `path`.
+    pub(crate) fn emit_disconnected(&self, path: &DevicePath, reason: &str, message: &str) {
+        let body = (reason, message);
+        self.emit(&path.0, DEVICE_INTERFACE, "Disconnected", &body);
+    }
+
     /// Changes one property of a device and emits `PropertiesChanged` for it.
     pub(crate) fn set(&self, path: &DevicePath, property: &str, value: OwnedVariant) {
         let dropped = self.apply_property(path, property, &value);

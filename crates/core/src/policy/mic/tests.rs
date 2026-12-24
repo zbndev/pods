@@ -554,23 +554,13 @@ fn the_exit_is_answered_once_the_uplink_is_stopped_and_restored() {
     );
     let mut live = mic(phase(Kind::Running));
     let effects = live.step(&state, &Fact::Exit, SENT);
-    assert_eq!(requests(&effects), NOTHING);
-    assert!(!effects.contains(&Effect::Exited) && live.stop_waits());
-    let unworn = State {
-        ear: EarReport::default(),
-        ..state.clone()
-    };
-    let due = SENT.saturating_add(Duration::from_millis(BUD_GRACE_MS));
-    drop(live.step(&unworn, &Fact::Changed, SENT));
-    let early = due.saturating_sub(Duration::from_millis(1));
-    assert_eq!(requests(&live.step(&unworn, &Fact::Tick, early)), NOTHING);
-    let effects = live.step(&unworn, &Fact::Tick, due);
     assert_eq!(requests(&effects), STOP);
-    assert!(!effects.contains(&Effect::Exited) && !live.stop_waits());
+    assert_eq!(lines(&effects), [Word::Exit.line()]);
+    assert!(!effects.contains(&Effect::Exited));
     let marker = Fact::Link(Signal::Uplink(UplinkState::Stopped));
-    assert!(!live.step(&unworn, &marker, due).contains(&Effect::Exited));
+    assert!(!live.step(&state, &marker, SENT).contains(&Effect::Exited));
     let restored = Fact::Audio(AudioFact::Restored(RestoreId(0)));
-    assert!(live.step(&unworn, &restored, due).contains(&Effect::Exited));
+    assert!(live.step(&state, &restored, SENT).contains(&Effect::Exited));
     let lost = Fact::Link(Signal::Lost {
         device: device(),
         down_at: None,

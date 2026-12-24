@@ -11,7 +11,7 @@ mod support;
 mod tests {
     use std::time::Instant;
 
-    use pods_core::policy::mic::{STOP_OWED_PLAYING_LINE, STOP_QUIET_LINE};
+    use pods_core::policy::mic::{STOP_EXIT_LINE, STOP_OWED_PLAYING_LINE, STOP_QUIET_LINE};
     use pods_pwrig::{Recorder, Server, node_names};
     use pods_samples::MODEL_NUMBER;
     use serde_json::Value;
@@ -19,14 +19,14 @@ mod tests {
     use super::support::HANG_LIMIT;
     use super::support::audio::protocol::SinkState;
     use super::support::audio::wire::{card_named, sink_named};
-    use super::support::audio::{FakeAudio, FakeProfile, PERCENT, writes_except_default_source};
+    use super::support::audio::{FakeAudio, FakeProfile, PERCENT};
     use super::support::dictation::{CAPTURE, Fixture, uplink};
     use super::support::pipewire::{node_name, start, wait_node};
     use super::support::rig::{Device, REAL_TIME_SLACK, Rig};
     use super::support::settings::set;
     use super::support::uplink::{
         MIC_EXIT, assert_no_sink_call, keep_settings, link_heard, move_sink, stops, wait_mic,
-        wait_stop,
+        wait_restore, wait_stop,
     };
 
     const HEADSET: &str = "headset-head-unit-msbc";
@@ -209,7 +209,7 @@ mod tests {
     }
 
     #[test]
-    fn sigterm_releases_the_keepalive_while_the_quiet_gate_waits() {
+    fn sigterm_releases_the_keepalive_and_stops_the_uplink() {
         let (mut rig, device, audio, server) = before_call();
         let recorder = call(&rig, &server);
         let held = props(&server)["object.serial"].clone();
@@ -217,15 +217,14 @@ mod tests {
         stays(&server, Some(&held));
         rig.term();
         server.wait_no_node(KEEPALIVE, REAL_TIME_SLACK);
-        rig.wait_logged(STOP_OWED_PLAYING_LINE);
-        assert!(stops(&device).is_empty(), "{:?}", device.pods.heard());
-        audio.set_sink_state(&sink_named(device.address), SinkState::Suspended);
         wait_stop(&device);
+        wait_restore(&audio, &device);
         assert!(
             rig.exited(MIC_EXIT.saturating_add(REAL_TIME_SLACK))
                 .success()
         );
-        assert_eq!(writes_except_default_source(&audio.requests()), []);
+        let log = rig.daemon().log();
+        assert!(log.lines().any(|line| line == STOP_EXIT_LINE), "{log}");
         drop(recorder.finish());
         rig.finish();
     }

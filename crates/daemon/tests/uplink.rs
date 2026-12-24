@@ -129,7 +129,7 @@ mod tests {
         let written = Instant::now();
         set(rig.session(), "microphone", "off");
         let stop = wait_stop(&device);
-        // Core's `off_and_the_exit_owe_the_stop_with_no_linger_and_only_through_the_gate` owns "at once": the STOP leaves in the write's own step.
+        // Core's `off_owes_the_stop_through_the_gate_and_exit_stops_at_once` owns "at once": the STOP leaves in the write's own step.
         assert_gap(
             "the STOP after the write",
             written,
@@ -161,7 +161,7 @@ mod tests {
         let released = Instant::now();
         device.pods.uplink().release_start();
         let stop = wait_stop(&device);
-        // Core's `off_and_the_exit_owe_the_stop_with_no_linger_and_only_through_the_gate` owns "at once": the STOP leaves in the answer's own step.
+        // Core's `off_owes_the_stop_through_the_gate_and_exit_stops_at_once` owns "at once": the STOP leaves in the answer's own step.
         assert_gap(
             "the STOP after the answer",
             released,
@@ -214,7 +214,7 @@ mod tests {
         let released = Instant::now();
         device.pods.uplink().release_start();
         let stop = wait_stop(&device);
-        // Core's `off_and_the_exit_owe_the_stop_with_no_linger_and_only_through_the_gate` owns "at once": the STOP leaves in the answer's own step.
+        // Core's `off_owes_the_stop_through_the_gate_and_exit_stops_at_once` owns "at once": the STOP leaves in the answer's own step.
         assert_gap(
             "the STOP after the late answer",
             released,

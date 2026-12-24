@@ -64,7 +64,7 @@ impl Hold {
         }
     }
 
-    /// A STOP owed with no linger, as `off` and the exit owe it; a waiting STOP's bud grace applies while the sink runs.
+    /// A STOP owed with no linger, as `off` owes it; a waiting STOP's bud grace applies while the sink runs.
     pub(super) fn owed(self, worn: bool, quiet: bool, now: Duration) -> Next {
         match self {
             Self::Waiting { .. } => self.follow(false, worn, quiet, now),

@@ -40,6 +40,9 @@ fn named(events: &[DeviceEvent]) -> Vec<String> {
             DeviceEvent::Gone(device) => format!("gone {:?}", device.octets()[5]),
             DeviceEvent::Lost => "lost".to_owned(),
             DeviceEvent::CallFailed(call) => format!("call failed {:?}", call.action),
+            DeviceEvent::DisconnectReason(device, reason) => {
+                format!("disconnected {device:?} {reason:?}")
+            }
         })
         .collect()
 }

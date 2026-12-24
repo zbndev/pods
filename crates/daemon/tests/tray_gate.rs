@@ -7,16 +7,47 @@ mod support;
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::path::Path;
     use std::time::Duration;
 
     use tokio::runtime::Builder as Runtime;
 
+    use super::support::binary;
     use super::support::bus::{BUS_NAME, owned_connection};
     use super::support::players::PROPERTIES;
     use super::support::rig::Rig;
     use super::support::tray::{ITEM, ITEM_PATH, property, registered, shell, watcher};
 
     const QUIET_WINDOW: Duration = Duration::from_millis(100);
+
+    fn write_icons(directory: &Path) {
+        fs::create_dir_all(directory).unwrap();
+        for model in ["buds", "pro", "max"] {
+            fs::write(
+                directory.join(format!("pods-{model}-symbolic.svg")),
+                "<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+            )
+            .unwrap();
+        }
+    }
+
+    fn copy_binary(program: &Path) {
+        fs::create_dir_all(program.parent().unwrap()).unwrap();
+        fs::copy(binary(), program).unwrap();
+    }
+
+    fn icon_theme_path(rig: &mut Rig) -> String {
+        let runtime = Runtime::new_current_thread().enable_all().build().unwrap();
+        let address = rig.session_bus().to_owned();
+        let (_watcher, mut requests) = runtime.block_on(watcher(&address));
+        rig.start();
+        let bus = runtime.block_on(owned_connection(&address, rig.daemon()));
+        runtime.block_on(async {
+            registered(&mut requests).await;
+            let path = property(&bus, ITEM_PATH, ITEM, "IconThemePath").await;
+            String::try_from(path).unwrap()
+        })
+    }
 
     /// Where a case puts the Omarchy plugin folder.
     enum Plugin {
@@ -39,6 +70,73 @@ mod tests {
             registered(&mut requests).await;
         });
         assert!(!rig.daemon().log().contains("desktop tray:"));
+        rig.finish();
+    }
+
+    #[test]
+    fn tray_names_the_icon_directories_so_a_stale_cache_can_fall_back() {
+        let mut rig = Rig::new();
+        let session_dir = rig.session().dir.path().to_path_buf();
+        let program = session_dir.join("isolated/bin/pods");
+        copy_binary(&program);
+        let data = session_dir.join("data");
+        let icons = data.join("icons/hicolor/scalable/status");
+        write_icons(&icons);
+        let empty_data_dirs = session_dir.join("empty-data-dirs");
+        fs::create_dir_all(&empty_data_dirs).unwrap();
+        let expected = icons.to_str().unwrap().to_owned();
+        rig.use_binary(&program);
+        rig.prepare(move |command| {
+            command
+                .env("XDG_DATA_HOME", data)
+                .env("XDG_DATA_DIRS", empty_data_dirs);
+        });
+        assert_eq!(icon_theme_path(&mut rig), expected);
+        rig.finish();
+    }
+
+    #[test]
+    fn tray_prefers_bundle_icons_over_the_data_home() {
+        let mut rig = Rig::new();
+        let session_dir = rig.session().dir.path().to_path_buf();
+        let bundle = session_dir.join("bundle");
+        let program = bundle.join("bin/pods");
+        copy_binary(&program);
+        let bundle_icons = bundle.join("icons");
+        write_icons(&bundle_icons);
+        let data = session_dir.join("data");
+        write_icons(&data.join("icons/hicolor/scalable/status"));
+        let empty_data_dirs = session_dir.join("empty-data-dirs");
+        fs::create_dir_all(&empty_data_dirs).unwrap();
+        let expected = fs::canonicalize(&bundle_icons).unwrap();
+        let expected = expected.to_str().unwrap().to_owned();
+        rig.use_binary(&program);
+        rig.prepare(move |command| {
+            command
+                .env("XDG_DATA_HOME", data)
+                .env("XDG_DATA_DIRS", empty_data_dirs);
+        });
+        assert_eq!(icon_theme_path(&mut rig), expected);
+        rig.finish();
+    }
+
+    #[test]
+    fn tray_reports_an_empty_icon_theme_path_without_icons() {
+        let mut rig = Rig::new();
+        let session_dir = rig.session().dir.path().to_path_buf();
+        let program = session_dir.join("isolated/bin/pods");
+        copy_binary(&program);
+        let data = session_dir.join("data");
+        let data_dirs = session_dir.join("empty-data-dirs");
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&data_dirs).unwrap();
+        rig.use_binary(&program);
+        rig.prepare(move |command| {
+            command
+                .env("XDG_DATA_HOME", data)
+                .env("XDG_DATA_DIRS", data_dirs);
+        });
+        assert_eq!(icon_theme_path(&mut rig), String::new());
         rig.finish();
     }
 

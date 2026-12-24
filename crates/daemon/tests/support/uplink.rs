@@ -35,7 +35,7 @@ const _: () = assert!(
 
 /// `MIC_EXIT_MS` of the daemon's driver, its bound on an exit while the uplink is up; the daemon is a binary, so its constants cannot be imported.
 pub(crate) const MIC_EXIT: Duration = Duration::from_millis(2000);
-/// The driver's line for an exit out of its bound after the STOP went out.
+/// The driver's line for an exit out of its bound before the uplink's restore ended.
 pub(crate) const EXIT_BEFORE_RESTORE_LINE: &str = "mic: exit before restore";
 
 /// Two left levels no fixture starts with; a barrier moves to whichever the status does not show.

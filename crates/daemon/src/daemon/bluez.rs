@@ -28,7 +28,7 @@ use zbus::zvariant::Type;
 use zbus::{Connection, Message, MessageStream, OwnedObjectPath, OwnedVariant};
 
 use super::dbus::failure;
-use super::link::{DeviceEvent, Input, Request};
+use super::link::{DeviceEvent, DisconnectReason, Input, Request};
 use super::log;
 use calls::Calls;
 use monitor::{APP_PATH, MANAGER_INTERFACE, Monitor};
@@ -59,8 +59,16 @@ const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 const OWNER_RULE: &str = "type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.bluez'";
 const OBJECTS_RULE: &str =
     "type='signal',sender='org.bluez',interface='org.freedesktop.DBus.ObjectManager',path='/'";
+const DISCONNECTED_RULE: &str = "type='signal',sender='org.bluez',interface='org.bluez.Device1',member='Disconnected',path_namespace='/org/bluez'";
 const PROPERTIES_RULE: &str = "type='signal',sender='org.bluez',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',path_namespace='/org/bluez',arg0='org.bluez.Device1'";
 const ADAPTER_RULE: &str = "type='signal',sender='org.bluez',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',path_namespace='/org/bluez',arg0='org.bluez.Adapter1'";
+
+/// BlueZ 5.83+ `Device1.Disconnected` reasons that indicate an unexpected drop rather than a local or auth disconnect.
+const DROP_REASONS: [&str; 3] = [
+    "org.bluez.Reason.Timeout",
+    "org.bluez.Reason.Remote",
+    "org.bluez.Reason.Unknown",
+];
 
 const UNKNOWN_METHOD: &str = "org.freedesktop.DBus.Error.UnknownMethod";
 
@@ -169,6 +177,7 @@ impl Watcher<'_> {
         let rules = [
             OWNER_RULE,
             OBJECTS_RULE,
+            DISCONNECTED_RULE,
             PROPERTIES_RULE,
             ADAPTER_RULE,
             &calls_rule,
@@ -311,6 +320,21 @@ impl Watcher<'_> {
                         path: path.to_string(),
                     }
                 })
+            }
+            Some("Disconnected") => {
+                if let Some(path) = header.path()
+                    && let Some(device) = self.candidates.device_of(path.as_str())
+                    && let Some((reason, _message)) =
+                        self.body::<(String, String)>(message, "Disconnected")
+                {
+                    let kind = if DROP_REASONS.contains(&reason.as_str()) {
+                        DisconnectReason::Drop
+                    } else {
+                        DisconnectReason::Hold
+                    };
+                    return send(self.inputs, DeviceEvent::DisconnectReason(device, kind)).await;
+                }
+                None
             }
             Some("PropertiesChanged") => match header.path() {
                 Some(path) => return self.changed(path.as_str(), message).await,

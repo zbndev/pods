@@ -323,8 +323,6 @@ mod tests {
         device.pods.uplink().hold_starts(true);
         link_heard(&rig, &device);
         wait_starts(&device, 1);
-        // No bud worn, so the gate holds the owed STOP no longer than the START does.
-        take_out(&rig, &device);
         rig.term();
         rig.wait_logged(STOP_OWED_LINE);
         pause(ANSWERED_INTO_THE_EXIT);

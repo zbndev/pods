@@ -35,6 +35,36 @@ binary_id(=xtask::probe_source_live)
 '''
 test-group = 'realtime-audio'
 
+# These lose graph cycles beside CPU-heavy or daemon tests on 4 vCPUs. Outside the group, no other test starts while one waits for its 8 threads.
+[[profile.ci.overrides]]
+filter = '''
+binary_id(=pods::dictation) |
+binary_id(=pods::dictation_slow) |
+binary_id(=pods::source_audio) |
+binary_id(=pods::source_audio_slow) |
+binary_id(=pods-pw::no_alloc) |
+binary_id(=pods-pw::source) |
+binary_id(=pods-pwrig::rig) |
+binary_id(=xtask::probe_capture) |
+binary_id(=xtask::probe_source) |
+binary_id(=xtask::probe_source_live)
+'''
+test-group = '@global'
+threads-required = 8
+
+# Cap CPU-bound tests to 4 on 4 vCPUs, leaving 2 vCPUs free beside one 8-thread audio test and 0 beside two.
+[[profile.ci.overrides]]
+filter = '''
+binary_id(=pods-mic::steer) |
+binary_id(=pods-mic::threads) |
+binary_id(=xtask::audio) |
+binary_id(=xtask::decode) |
+binary_id(=xtask::decode_opus) |
+(binary_id(=xtask::probe_hci) & test(/^hci::chain::/))
+'''
+test-group = '@global'
+threads-required = 4
+
 # A test that retried a proven rig miss and passed still shows its first attempt's evidence.
 [[profile.default.overrides]]
 filter = '''

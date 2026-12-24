@@ -358,32 +358,33 @@ fn a_still_count_while_the_uplink_is_not_wanted_sends_nothing_and_spends_no_try(
 }
 
 #[test]
-fn a_stall_during_exit_leaves_the_stop_owed_to_the_gate() {
-    for stall in [1, START_TRIES] {
-        let (state, mut mic) = counted();
-        for window in 1..stall {
-            assert_eq!(
-                requests(&mic.step(&state, &heard(COUNT), after(window))),
-                START
-            );
-        }
-        let before = after(stall.saturating_sub(1)).saturating_add(SOON);
-        let effects = mic.step(&state, &Fact::Exit, before);
-        assert_eq!(requests(&effects), NOTHING, "stall {stall}");
-        assert_eq!(lines(&effects), [STOP_OWED_PLAYING_LINE], "stall {stall}");
+fn a_stall_during_exit_stops_without_retrying_and_respects_an_in_flight_retry() {
+    let (state, mut mic) = counted();
+    let effects = mic.step(&state, &Fact::Exit, SOON);
+    assert_eq!(requests(&effects), STOP);
+    assert_eq!(lines(&effects), [STOP_EXIT_LINE]);
+    assert_eq!(kind(mic.phase), Kind::Stopping);
+    assert!(quiet(&mic.step(&state, &heard(COUNT), after(1))));
+    assert_eq!(mic.start_failures, 0);
 
-        let effects = mic.step(&state, &heard(COUNT), after(stall));
-        assert_eq!(requests(&effects), NOTHING, "stall {stall}");
-        assert!(quiet(&effects), "stall {stall}: {effects:?}");
-        assert_eq!(kind(mic.phase), Kind::Waiting, "stall {stall}");
-        assert_eq!(mic.start_failures, stall - 1, "stall {stall}");
-
-        let suspended = sink_in(true, SinkState::Suspended);
-        let effects = mic.step(&state, &suspended, after(stall).saturating_add(SOON));
-        assert_eq!(requests(&effects), STOP, "stall {stall}");
-        assert_eq!(lines(&effects), [STOP_QUIET_LINE], "stall {stall}");
-        assert_eq!(kind(mic.phase), Kind::StoppingQuiet, "stall {stall}");
+    let (state, mut mic) = counted();
+    for window in 1..START_TRIES {
+        assert_eq!(
+            requests(&mic.step(&state, &heard(COUNT), after(window))),
+            START
+        );
     }
+    let before = after(START_TRIES - 1).saturating_add(SOON);
+    let effects = mic.step(&state, &Fact::Exit, before);
+    assert_eq!(requests(&effects), NOTHING);
+    assert_eq!(lines(&effects), [STOP_OWED_LINE]);
+    assert_eq!(kind(mic.phase), Kind::Running);
+
+    let effects = mic.step(&state, &heard(COUNT), after(START_TRIES));
+    assert_eq!(requests(&effects), STOP);
+    assert_eq!(lines(&effects), [STOP_EXIT_LINE]);
+    assert_eq!(kind(mic.phase), Kind::Stopping);
+    assert_eq!(mic.start_failures, START_TRIES - 1);
 }
 
 #[test]

@@ -38,6 +38,7 @@ pub(crate) fn changes_rule() -> String {
 
 const BUS_DAEMON: &str = "dbus-daemon";
 const SOCKET_NAME: &str = "bus.sock";
+const CONFIG_NAME: &str = "bus.conf";
 
 const BUS_ADDRESS_VAR: &str = "DBUS_SESSION_BUS_ADDRESS";
 const DRIVER_NAME: &str = "org.freedesktop.DBus";
@@ -76,14 +77,33 @@ pub(crate) fn bus_address(session: &Session, name: &str) -> String {
     format!("unix:path={}", bus_socket(session, name).display())
 }
 
+/// The stock session policy with no service directories, since `--session` also starts the services installed on the host.
+fn bus_config(address: &str) -> String {
+    format!(
+        r#"<busconfig>
+  <type>session</type>
+  <listen>{address}</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+"#
+    )
+}
+
 /// Starts the bus `name` and returns once it accepts.
 pub(crate) fn start_bus(session: &Session, name: &str) -> Bus {
     let dir = bus_dir(session, name);
     fs::create_dir(&dir).unwrap();
     let log = dir.join("bus.log");
+    let config = dir.join(CONFIG_NAME);
+    fs::write(&config, bus_config(&bus_address(session, name))).unwrap();
     let child = Command::new(BUS_DAEMON)
-        .args(["--session", "--nofork"])
-        .arg(format!("--address={}", bus_address(session, name)))
+        .arg("--nofork")
+        .arg(format!("--config-file={}", config.display()))
         .env_clear()
         .env("HOME", session.dir.path().join("home"))
         .env("XDG_RUNTIME_DIR", &dir)

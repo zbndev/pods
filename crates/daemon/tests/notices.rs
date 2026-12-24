@@ -10,21 +10,34 @@ mod support;
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
     use std::fs::{self, Permissions};
+    use std::future::pending;
+    use std::io;
+    use std::net::Shutdown;
     use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::Path;
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::thread::{self, JoinHandle};
     use std::time::{Duration, Instant};
 
     use pods_fake::{Fault, Profile};
     use pods_samples::Placed::{InCase, InEar};
     use rustix::process::{getpid, set_child_subreaper};
     use serde_json::Value;
+    use tokio::runtime::Builder as RuntimeBuilder;
+    use tokio::sync::oneshot;
+    use zbus::connection::Builder as BusBuilder;
+    use zbus::{OwnedVariant, fdo, interface};
 
+    use super::support::bus::{BUS_NAME, Listener};
     use super::support::children::{children, reaped_children_faults, the_only_child};
     use super::support::omarchy::{
         DISCONNECT_NOTICE, Mood, NOTIFY_WAIT, PROGRAM, RECORDED_WITHIN, REFUSAL, loss_is_announced,
     };
     use super::support::rig::{ABSENT_GRACE, Device, REAL_TIME_SLACK, Rig, assert_gap};
+    use super::support::settings::set;
     use super::support::{HANG_LIMIT, pause, wait_for};
 
     /// The daemon's wait for the notifier to stop.
@@ -36,11 +49,166 @@ mod tests {
     /// A stand-in the daemon finds on its path and cannot run.
     const READ_WRITE: u32 = 0o600;
 
-    const NOT_FOUND: &str = "notify: omarchy not found";
+    const NOT_FOUND: &str = "notify: omarchy not found and no D-Bus notification service";
     const CANNOT_RUN: &str = "notify: omarchy failed: Permission denied (os error 13)";
     const EXITED_ONE: &str = "notify: omarchy failed: exit status: 1";
+    const DBUS_FAILED: &str =
+        "notify: D-Bus notification failed: org.freedesktop.DBus.Error.Failed";
+    const DBUS_HUNG: &str = "notify: D-Bus notification timed out";
+    const BUS_NOT_READY: &str = "notify: omarchy not found and the session bus is not ready";
     const QUEUE_FULL: &str = "notify: queue full";
     const NOTIFY_PREFIX: &str = "notify:";
+    const DBUS_NAME: &str = "org.freedesktop.Notifications";
+    const DBUS_PATH: &str = "/org/freedesktop/Notifications";
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct ReceivedNotice {
+        app_name: String,
+        replaces_id: u32,
+        app_icon: String,
+        summary: String,
+        body: String,
+        actions: Vec<String>,
+        hints_empty: bool,
+        expire_timeout: i32,
+    }
+
+    #[derive(Clone, Copy)]
+    enum Reply {
+        Shown,
+        Refused,
+        Never,
+    }
+
+    struct NotificationsState {
+        calls: Mutex<Vec<ReceivedNotice>>,
+        changed: Condvar,
+        reply: Reply,
+    }
+
+    impl NotificationsState {
+        /// Keeps `notice` and returns its id, the count so far.
+        fn record(&self, notice: ReceivedNotice) -> u32 {
+            let mut calls = self.calls.lock().unwrap();
+            calls.push(notice);
+            self.changed.notify_all();
+            u32::try_from(calls.len()).unwrap()
+        }
+    }
+
+    struct NotificationsService {
+        state: Arc<NotificationsState>,
+    }
+
+    #[interface(name = "org.freedesktop.Notifications")]
+    impl NotificationsService {
+        #[expect(
+            clippy::too_many_arguments,
+            reason = "org.freedesktop.Notifications.Notify takes eight positional arguments"
+        )]
+        async fn notify(
+            &self,
+            app_name: String,
+            replaces_id: u32,
+            app_icon: String,
+            summary: String,
+            body: String,
+            actions: Vec<String>,
+            hints: HashMap<String, OwnedVariant>,
+            expire_timeout: i32,
+        ) -> fdo::Result<u32> {
+            let hints_empty = hints.into_iter().next().is_none();
+            let id = self.state.record(ReceivedNotice {
+                app_name,
+                replaces_id,
+                app_icon,
+                summary,
+                body,
+                actions,
+                hints_empty,
+                expire_timeout,
+            });
+            match self.state.reply {
+                Reply::Shown => Ok(id),
+                Reply::Refused => Err(fdo::Error::Failed("notifier refused".to_owned())),
+                Reply::Never => pending().await,
+            }
+        }
+    }
+
+    struct FakeNotifications {
+        state: Arc<NotificationsState>,
+        stop: Option<oneshot::Sender<()>>,
+        thread: Option<JoinHandle<()>>,
+    }
+
+    impl FakeNotifications {
+        fn start(bus_address: &str, reply: Reply) -> Self {
+            let state = Arc::new(NotificationsState {
+                calls: Mutex::new(Vec::new()),
+                changed: Condvar::new(),
+                reply,
+            });
+            let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+            let (stop_tx, stop_rx) = oneshot::channel();
+            let address = bus_address.to_owned();
+            let served = Arc::clone(&state);
+            let thread = thread::spawn(move || {
+                let runtime = RuntimeBuilder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                runtime.block_on(async move {
+                    let connection = BusBuilder::address(address.as_str()).build().await.unwrap();
+                    connection
+                        .object_server()
+                        .at(DBUS_PATH, NotificationsService { state: served })
+                        .await
+                        .unwrap();
+                    connection.request_name(DBUS_NAME).await.unwrap();
+                    ready_tx.send(()).unwrap();
+                    drop(stop_rx.await);
+                    drop(connection);
+                });
+            });
+            ready_rx.recv_timeout(HANG_LIMIT).unwrap();
+            Self {
+                state,
+                stop: Some(stop_tx),
+                thread: Some(thread),
+            }
+        }
+
+        fn wait_calls(&self, count: usize) -> Vec<ReceivedNotice> {
+            let deadline = Instant::now().checked_add(HANG_LIMIT).unwrap();
+            let mut calls = self.state.calls.lock().unwrap();
+            while calls.len() < count {
+                let left = deadline.saturating_duration_since(Instant::now());
+                assert!(
+                    !left.is_zero(),
+                    "timed out waiting for {count} D-Bus notices: {calls:?}"
+                );
+                let (guard, _) = self.state.changed.wait_timeout(calls, left).unwrap();
+                calls = guard;
+            }
+            calls.clone()
+        }
+
+        fn calls(&self) -> Vec<ReceivedNotice> {
+            self.state.calls.lock().unwrap().clone()
+        }
+    }
+
+    impl Drop for FakeNotifications {
+        fn drop(&mut self) {
+            if let Some(stop) = self.stop.take() {
+                stop.send(()).ok();
+            }
+            if let Some(thread) = self.thread.take() {
+                thread.join().unwrap();
+            }
+        }
+    }
 
     /// The lines of the daemon's log that the notifier wrote.
     fn notifier_lines(rig: &mut Rig) -> Vec<String> {
@@ -241,6 +409,163 @@ mod tests {
         assert!(
             !Path::new(&proc).exists(),
             "the hung run outlived the daemon or was left unreaped"
+        );
+        assert_eq!(notifier_lines(&mut rig), [""; 0]);
+        rig.finish();
+    }
+
+    #[test]
+    fn a_missing_omarchy_falls_back_to_freedesktop_notifications() {
+        let (mut rig, device) = Rig::with_linked_pods();
+        let notifications = FakeNotifications::start(rig.session_bus(), Reply::Shown);
+        rig.omarchy().become_(Mood::Absent);
+        rig.disconnect();
+        let calls = notifications.wait_calls(1);
+        assert_eq!(
+            calls,
+            [ReceivedNotice {
+                app_name: "AirPods".to_owned(),
+                replaces_id: 0,
+                app_icon: "audio-headphones".to_owned(),
+                summary: "AirPods Disconnected".to_owned(),
+                body: "Your AirPods have been disconnected".to_owned(),
+                actions: Vec::new(),
+                hints_empty: true,
+                expire_timeout: -1,
+            }]
+        );
+        rig.relink(&device);
+        rig.disconnect();
+        assert_eq!(notifications.wait_calls(2).len(), 2);
+        pause(RECORDED_WITHIN);
+        assert_eq!(notifier_lines(&mut rig), [""; 0]);
+        rig.finish();
+    }
+
+    #[test]
+    fn a_failing_freedesktop_notifier_logs_once() {
+        let (mut rig, device) = Rig::with_linked_pods();
+        let notifications = FakeNotifications::start(rig.session_bus(), Reply::Refused);
+        rig.omarchy().become_(Mood::Absent);
+        rig.disconnect();
+        rig.wait_logged(DBUS_FAILED);
+        rig.relink(&device);
+        rig.disconnect();
+        assert_eq!(notifications.wait_calls(2).len(), 2);
+        pause(RECORDED_WITHIN);
+        assert_eq!(notifier_lines(&mut rig), [DBUS_FAILED]);
+        rig.finish();
+    }
+
+    #[test]
+    fn a_freedesktop_notifier_that_never_replies_is_logged_as_timed_out() {
+        let (mut rig, _device) = Rig::with_linked_pods();
+        let notifications = FakeNotifications::start(rig.session_bus(), Reply::Never);
+        rig.omarchy().become_(Mood::Absent);
+        rig.disconnect();
+        notifications.wait_calls(1);
+        rig.wait_logged(DBUS_HUNG);
+        assert_eq!(notifier_lines(&mut rig), [DBUS_HUNG]);
+        rig.finish();
+    }
+
+    #[test]
+    fn a_session_bus_that_never_answers_is_logged_as_not_ready() {
+        let mut rig = Rig::new();
+        let socket = rig.session().dir.path().join("mute.sock");
+        // Takes the daemon's connection and never answers it.
+        let _mute = UnixListener::bind(&socket).unwrap();
+        rig.prepare(move |command| {
+            command.env(
+                "DBUS_SESSION_BUS_ADDRESS",
+                format!("unix:path={}", socket.display()),
+            );
+        });
+        let device = rig.add_pods(Profile::default());
+        rig.start();
+        rig.link_up(&device);
+        rig.wait_filled();
+        rig.omarchy().become_(Mood::Absent);
+        rig.disconnect();
+        rig.wait_logged(BUS_NOT_READY);
+        assert_eq!(notifier_lines(&mut rig), [BUS_NOT_READY]);
+        rig.finish();
+    }
+
+    #[test]
+    fn disabling_notifications_during_bus_wait_drops_the_dbus_notice() {
+        let mut rig = Rig::new();
+        let notifications = FakeNotifications::start(rig.session_bus(), Reply::Shown);
+        let delayed = rig.session().dir.path().join("delayed.sock");
+        let target = rig
+            .session_bus()
+            .strip_prefix("unix:path=")
+            .unwrap()
+            .to_owned();
+        let listener = UnixListener::bind(&delayed).unwrap();
+        let (connected_tx, connected_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let relay = thread::spawn(move || {
+            let (mut client, _) = listener.accept().unwrap();
+            connected_tx.send(()).unwrap();
+            if release_rx.recv().is_err() {
+                return;
+            }
+            let mut server = UnixStream::connect(&target).unwrap();
+            let mut client_write = client.try_clone().unwrap();
+            let mut server_read = server.try_clone().unwrap();
+            let back = thread::spawn(move || {
+                drop(io::copy(&mut server_read, &mut client_write));
+                client_write.shutdown(Shutdown::Write).ok();
+            });
+            drop(io::copy(&mut client, &mut server));
+            server.shutdown(Shutdown::Write).ok();
+            back.join().unwrap();
+        });
+        rig.prepare(move |command| {
+            command.env(
+                "DBUS_SESSION_BUS_ADDRESS",
+                format!("unix:path={}", delayed.display()),
+            );
+        });
+        let device = rig.add_pods(Profile::default());
+        rig.start();
+        connected_rx.recv_timeout(HANG_LIMIT).unwrap();
+        rig.link_up(&device);
+        rig.wait_filled();
+        rig.omarchy().become_(Mood::Absent);
+        rig.disconnect();
+        pause(Duration::from_millis(150));
+        set(rig.session(), "notifications", "false");
+        release_tx.send(()).unwrap();
+        let bus = Listener::subscribe(rig.session_bus(), "type='signal',member='NameOwnerChanged'");
+        wait_for("the daemon to claim its session bus name", || {
+            bus.ask_bus::<bool>("NameHasOwner", &(BUS_NAME,))
+                .then_some(())
+        });
+        pause(RECORDED_WITHIN);
+        assert!(
+            notifications.calls().is_empty(),
+            "{:?}",
+            notifications.calls()
+        );
+        assert_eq!(notifier_lines(&mut rig), [""; 0]);
+        rig.finish();
+        relay.join().unwrap();
+    }
+
+    #[test]
+    fn a_present_omarchy_is_preferred_over_freedesktop_notifications() {
+        let (mut rig, _device) = Rig::with_linked_pods();
+        let notifications = FakeNotifications::start(rig.session_bus(), Reply::Shown);
+        rig.disconnect();
+        let calls = rig.omarchy().wait_calls(1, HANG_LIMIT);
+        assert_eq!(calls, [DISCONNECT_NOTICE]);
+        pause(RECORDED_WITHIN);
+        assert!(
+            notifications.calls().is_empty(),
+            "{:?}",
+            notifications.calls()
         );
         assert_eq!(notifier_lines(&mut rig), [""; 0]);
         rig.finish();

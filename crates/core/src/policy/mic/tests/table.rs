@@ -20,7 +20,7 @@ static CELLS: [(Kind, Event, [Outcome; 5]); 165] = {
         (NOTHING, Running),
         (NOTHING, Lingering),
         (NOTHING, Waiting),
-        (NOTHING, Waiting),
+        (STOP, Stopping),
     ];
     const QUIET_RUN: [Outcome; 5] = [
         (NOTHING, Running),
@@ -34,8 +34,9 @@ static CELLS: [(Kind, Event, [Outcome; 5]); 165] = {
         (NOTHING, Running),
         (NOTHING, Waiting),
         (NOTHING, Waiting),
-        (NOTHING, Waiting),
+        (STOP, Stopping),
     ];
+    const EXIT_STOP: [Outcome; 5] = [(STOP, Stopping); 5];
     const QUIET_WAIT: [Outcome; 5] = [
         (NOTHING, Running),
         (NOTHING, Running),
@@ -189,7 +190,7 @@ static CELLS: [(Kind, Event, [Outcome; 5]); 165] = {
         (Running, Changed, RUN),
         (Running, Restored, RUN),
         (Running, Quiet, QUIET_RUN),
-        (Running, Exit, same(Waiting)),
+        (Running, Exit, EXIT_STOP),
         (Running, Sleep, RUN),
         (Running, Wake, RUN),
         (Lingering, RunningMarker, RUN),
@@ -200,7 +201,7 @@ static CELLS: [(Kind, Event, [Outcome; 5]); 165] = {
         (Lingering, Changed, RUN),
         (Lingering, Restored, RUN),
         (Lingering, Quiet, QUIET_RUN),
-        (Lingering, Exit, same(Waiting)),
+        (Lingering, Exit, EXIT_STOP),
         (Lingering, Sleep, RUN),
         (Lingering, Wake, RUN),
         (Waiting, RunningMarker, WAIT),
@@ -211,7 +212,7 @@ static CELLS: [(Kind, Event, [Outcome; 5]); 165] = {
         (Waiting, Changed, WAIT),
         (Waiting, Restored, WAIT),
         (Waiting, Quiet, QUIET_WAIT),
-        (Waiting, Exit, same(Waiting)),
+        (Waiting, Exit, EXIT_STOP),
         (Waiting, Sleep, WAIT),
         (Waiting, Wake, WAIT),
         (Stopping, RunningMarker, same(Stopping)),
@@ -376,13 +377,11 @@ a_start_is_still_sent_after_a_stop_never_confirmed Starting Deadline AlwaysKnown
 off_during_a_call_with_music_withdraws_the_node_and_owes_the_stop Running Changed Off
 the_owed_stop_goes_out_when_the_sink_suspends Waiting Quiet Off
 the_owed_stop_goes_out_when_the_sink_suspends StoppingQuiet StoppedMarker Off
-exit_during_a_call_with_music_sends_no_stop_and_no_sink_call Running Exit AlwaysKnown
-exit_during_a_call_with_music_sends_no_stop_and_no_sink_call Waiting Deadline Exit
-exit_with_a_stalled_uplink_waits_for_the_quiet_sink Running Exit AlwaysKnown
-exit_with_a_stalled_uplink_waits_for_the_quiet_sink Waiting Deadline Exit
-exit_with_a_stalled_uplink_waits_for_the_quiet_sink Waiting Quiet Exit
-exit_when_the_sink_goes_quiet_inside_the_bound_sends_the_stop Waiting Quiet Exit
-exit_when_the_sink_goes_quiet_inside_the_bound_sends_the_stop StoppingQuiet StoppedMarker Exit
+exit_during_a_call_with_music_stops_and_restores_inside_the_bound Running Exit AlwaysKnown
+exit_during_a_call_with_music_stops_and_restores_inside_the_bound Stopping StoppedMarker Exit
+exit_during_a_call_with_music_stops_and_restores_inside_the_bound Restoring Restored Exit
+exit_during_a_stall_retry_stops_after_its_window_and_restores Stopping StoppedMarker Exit
+exit_during_a_stall_retry_stops_after_its_window_and_restores Restoring Restored Exit
 exit_with_the_sink_suspended_sends_stop_and_no_sink_call StoppingQuiet StoppedMarker Exit
 sleep_during_a_call_with_music_sends_nothing Running Sleep AlwaysKnown
 ";

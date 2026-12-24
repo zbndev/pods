@@ -56,9 +56,11 @@ service still starts but without its filesystem sandboxing.
   putting a bud in your ear reconnects them. Auto connect needs the same
   BlueZ setting as the case battery and an adapter that can monitor
   advertisements.
-- **Notifications on Omarchy.** A low battery warning when a bud or the case
-  falls to 10 percent or below off charge, and a notice when the AirPods drop
-  while you wear them. `pods set notifications false` turns them off.
+- **Notifications.** A low battery warning when a bud or the case falls to
+  10 percent or below off charge, and a notice when the AirPods drop while you
+  wear them. Uses Omarchy notifications when available and falls back to
+  freedesktop D-Bus notifications. `pods set notifications false` turns them
+  off.
 - **A real microphone.** A 64 kHz PipeWire source that does not use the
   headset profile. [More below](#the-microphone).
 - **A command line and a D-Bus API.** `pods status`, `pods watch` and
