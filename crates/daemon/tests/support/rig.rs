@@ -312,7 +312,7 @@ impl Rig {
         self.binary = Some(binary.to_path_buf());
     }
 
-    /// Hands the daemon, once started, a relay of the system bus that `cut_system_bus` can sever.
+    /// Hands the daemon, once started, a relay of the system bus, which `system_relay` gives and `cut_system_bus` severs.
     pub(crate) fn relay_system_bus(&mut self) {
         assert!(
             self.daemon.is_none(),
@@ -329,7 +329,11 @@ impl Rig {
 
     /// Closes every system bus connection the daemon holds; the bus, the fakes and the relay's listener live on.
     pub(crate) fn cut_system_bus(&self) {
-        self.relay.as_ref().expect("a relayed system bus").cut();
+        self.system_relay().cut();
+    }
+
+    pub(crate) fn system_relay(&self) -> &Relay {
+        self.relay.as_ref().expect("a relayed system bus")
     }
 
     /// Starts the daemon under umask 0 from the next start on, so the modes it sets are its own.

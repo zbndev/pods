@@ -23,9 +23,10 @@ mod tests {
 
     use super::support::bus::{
         BUS_NAME, CONVERSATION_LIMIT, INTERFACE, Listener, NO_SESSION_LOG, OBJECT_PATH,
-        bus_address, changes_rule, owned_connection, start_bus, start_daemon,
+        bus_address, bus_socket, changes_rule, owned_connection, start_bus, start_daemon,
     };
     use super::support::players::PROPERTIES;
+    use super::support::relay::Relay;
     use super::support::{HANG_LIMIT, Session, binary, log_lines, wait_for};
 
     /// How the daemon's line about a taken name starts, from `serve` in `src/daemon/dbus.rs`.
@@ -48,6 +49,10 @@ mod tests {
     }
 
     async fn get(client: &Connection, property: &str) -> OwnedVariant {
+        try_get(client, property).await.unwrap()
+    }
+
+    async fn try_get(client: &Connection, property: &str) -> zbus::Result<OwnedVariant> {
         client
             .call_method(
                 Some(BUS_NAME),
@@ -56,11 +61,9 @@ mod tests {
                 "Get",
                 &(INTERFACE, property),
             )
-            .await
-            .unwrap()
+            .await?
             .body()
             .deserialize()
-            .unwrap()
     }
 
     /// The next `PropertiesChanged` from the daemon, as its changed properties.
@@ -222,6 +225,42 @@ mod tests {
         assert_eq!(log.matches(NO_BUS_LOG).count(), 1, "{log}");
         assert_eq!(daemon.stop().code(), Some(0));
         assert_eq!(log_lines(&daemon.log()), ["SIGTERM received, stopping"]);
+    }
+
+    #[test]
+    fn a_message_with_an_unknown_header_field_leaves_the_daemon_answering() {
+        let session = Session::new();
+        let bus = start_bus(&session, "bus");
+        let relay_path = session.dir.path().join("relay.sock");
+        let relay = Relay::start(&relay_path, &bus_socket(&session, "bus"));
+        let mut daemon = start_daemon(&session, &relay.address(), "daemon.log");
+        let runtime = RuntimeBuilder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let exchange = async {
+            let first = owned_connection(&bus.address, &daemon).await;
+            let before = text(&get(&first, "EarDetection").await);
+            relay.add_unknown_field();
+            let carrier = try_get(&first, "EarDetection").await;
+            relay.wait_unknown_field_written();
+            // Asked before `carrier` is judged, since only a later call tells a dead reader from one refused message.
+            let second = owned_connection(&bus.address, &daemon).await;
+            let after = try_get(&second, "EarDetection")
+                .await
+                .unwrap_or_else(|error| {
+                    panic!(
+                        "the daemon owns its name but answers no call after the unknown header field: {error}: {}",
+                        daemon.log()
+                    )
+                });
+            assert_eq!(text(&after), before);
+            assert_eq!(text(&carrier.unwrap()), before);
+        };
+        let finished =
+            runtime.block_on(async { tokio::time::timeout(CONVERSATION_LIMIT, exchange).await });
+        finished.unwrap();
+        assert_eq!(daemon.stop().code(), Some(0));
     }
 
     #[test]

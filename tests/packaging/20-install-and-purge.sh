@@ -21,6 +21,7 @@ printf 'custom desktop\n' > "$XDG_DATA_HOME/applications/me.kavishdevar.librepod
 printf 'export KEEP=1\n' > "$HOME/.bashrc"
 printf 'read-only zshrc\n' > "$HOME/.zshrc"
 chmod 0444 -- "$HOME/.zshrc"
+mkdir -p -- "$XDG_CONFIG_HOME/fish"
 "$root/setup" --binary "$fixture/pods-good" > result.log 2>&1
 [[ $(readlink -- "$app/current") == "$version" ]]
 [[ $(readlink -- "$HOME/.local/bin/pods") == "$app/current/bin/pods" ]]
@@ -78,6 +79,124 @@ good=$("$pack" --version "$upgrade" --binary "$fixture/pods-upgrade" --output "$
 "$good/install.sh"
 [[ $(readlink -- "$app/current") == "$upgrade" && $(readlink -- "$app/previous") == "$version" ]]
 cmp -- "$root/packaging/plugin/README.md" "$plugin/superwhisper.pods/README.md"
+
+printf '%s\n' 'Testing shell PATH setup on fresh homes, upgrade, and purge'
+(
+    # Keep the host's fish and pods out of the fixture PATH.
+    mkdir -- "$fixture/shell-tools" "$fixture/fish-tools"
+    IFS=: read -ra shell_tool_dirs <<< "$PATH"
+    for dir in "${shell_tool_dirs[@]}"; do
+        [[ $dir == /?* ]] || continue
+        for program in "$dir"/*; do
+            program_name=${program##*/}
+            if [[ $program_name != fish && $program_name != pods && -f $program && -x $program && ! -e $fixture/shell-tools/$program_name ]]; then
+                ln -s -- "$program" "$fixture/shell-tools/$program_name"
+            fi
+        done
+    done
+    printf '#!/bin/sh\nexit 0\n' > "$fixture/fish-tools/fish"
+    chmod 0755 -- "$fixture/fish-tools/fish"
+    shell_path="$fixture/shell-tools"
+
+    shell_home() {
+        shell_home_path="$fixture/shell-$1"
+        shell_config="$shell_home_path/config"
+        shell_env=(env -u ZDOTDIR SHELL=/bin/sh HOME="$shell_home_path" PATH="$shell_path" PODS_SKIP_SERVICE=1
+            XDG_CONFIG_HOME="$shell_config" XDG_DATA_HOME="$shell_home_path/data" XDG_STATE_HOME="$shell_home_path/state"
+            XDG_RUNTIME_DIR="$shell_home_path/runtime" TEST_COMMANDS="$shell_home_path/commands.log")
+        mkdir -p -- "$shell_home_path/runtime"
+    }
+
+    check_no_shell_files() {
+        local file unexpected=0
+        for file in "$shell_home_path/.bashrc" "$shell_home_path/.zshrc" "$shell_config/fish/conf.d/pods.fish"; do
+            if [[ -e $file || -L $file ]]; then
+                printf 'Unexpected shell PATH file: %s\n' "$file" >&2
+                unexpected=1
+            fi
+        done
+        ((unexpected == 0)) && grep -Fqx -- "$marker" "$shell_config/environment.d/60-pods-path.conf"
+    }
+
+    shell_home reported-zsh
+    mkdir -- "$shell_home_path/zsh"
+    "${shell_env[@]}" SHELL=/usr/bin/zsh ZDOTDIR="$shell_home_path/zsh" PATH="$shell_path:$shell_home_path/.local/bin" \
+        "$install" --binary "$fixture/pods-good" > result.log 2>&1
+    check_no_shell_files
+    [[ ! -e $shell_home_path/zsh/.zshrc ]]
+    [[ $(PATH="$shell_path:$shell_home_path/.local/bin" command -v pods) == "$shell_home_path/.local/bin/pods" ]]
+
+    for bash_case in bash bash-on-path; do
+        shell_home "$bash_case"
+        install_path=$shell_path
+        # The folder is on the installer's PATH alone, so the next shell below still needs the block.
+        if [[ $bash_case == bash-on-path ]]; then install_path+=:$shell_home_path/.local/bin; fi
+        "${shell_env[@]}" SHELL=/bin/bash PATH="$install_path" "$install" --binary "$fixture/pods-good" > result.log 2>&1
+        grep -Fqx -- "$marker" "$shell_home_path/.bashrc"
+        [[ ! -e $shell_home_path/.zshrc && ! -e $shell_config/fish ]]
+        [[ $("${shell_env[@]}" BASH_ENV="$shell_home_path/.bashrc" bash -c 'command -v pods') == "$shell_home_path/.local/bin/pods" ]]
+    done
+
+    for zsh_case in home trailing-slash symlink; do
+        shell_home "zsh-uses-$zsh_case"
+        zsh_dir=$shell_home_path
+        case $zsh_case in
+            trailing-slash) zsh_dir+=/ ;;
+            symlink) zsh_dir="$shell_home_path/zsh"; ln -s -- "$shell_home_path" "$zsh_dir" ;;
+        esac
+        "${shell_env[@]}" SHELL=/usr/bin/zsh ZDOTDIR="$zsh_dir" "$install" --binary "$fixture/pods-good" > result.log 2>&1
+        grep -Fqx -- "$marker" "$shell_home_path/.zshrc"
+        [[ ! -e $shell_home_path/.bashrc && ! -e $shell_config/fish ]]
+    done
+
+    shell_home zsh-uses-other-directory
+    mkdir -- "$shell_home_path/zsh"
+    # This zsh never reads the ~/.bashrc that gets the block, so the closing text must name the folder.
+    printf 'export KEEP=1\n' > "$shell_home_path/.bashrc"
+    "${shell_env[@]}" SHELL=/usr/bin/zsh ZDOTDIR="$shell_home_path/zsh" "$install" --binary "$fixture/pods-good" > result.log 2>&1
+    grep -Fqx -- "$marker" "$shell_home_path/.bashrc"
+    [[ ! -e $shell_home_path/.zshrc && ! -e $shell_home_path/zsh/.zshrc && ! -e $shell_config/fish ]]
+    grep -Fqx "Installed Pods $version. Reopen your shell. If it does not find pods, add ~/.local/bin to your PATH." result.log
+
+    for fish_source in binary directory; do
+        shell_home "fish-$fish_source"
+        fish_path=$shell_path
+        if [[ $fish_source == binary ]]; then
+            fish_path="$fixture/fish-tools:$shell_path"
+        else
+            mkdir -p -- "$shell_config/fish"
+        fi
+        "${shell_env[@]}" SHELL=/usr/bin/fish PATH="$fish_path" "$install" --binary "$fixture/pods-good" > result.log 2>&1
+        grep -Fqx -- "$marker" "$shell_config/fish/conf.d/pods.fish"
+        [[ ! -e $shell_home_path/.bashrc && ! -e $shell_home_path/.zshrc ]]
+    done
+
+    shell_home sh-login
+    "${shell_env[@]}" "$install" --binary "$fixture/pods-good" > result.log 2>&1
+    check_no_shell_files
+
+    # Seed the files v1.0.12 wrote regardless of the login shell.
+    mkdir -p -- "$shell_config/fish/conf.d"
+    shell_close_line='# <<< Pods: pods on PATH <<<'
+    for rc_name in .bashrc .zshrc; do
+        # shellcheck disable=SC2016 # the rc file's own text, written literally
+        printf 'export KEEP=1\n%s\n%s\n%s\n' "$marker" 'export PATH="$HOME/.local/bin:$PATH"' "$shell_close_line" > "$shell_home_path/$rc_name"
+        cp -- "$shell_home_path/$rc_name" "$shell_home_path/$rc_name.before"
+    done
+    fish_file="$shell_config/fish/conf.d/pods.fish"
+    # shellcheck disable=SC2016 # the fish file's own text, written literally
+    printf '%s\n%s\n%s\n' "$marker" 'fish_add_path "$HOME/.local/bin"' "$shell_close_line" > "$fish_file"
+    cp -- "$fish_file" "$shell_home_path/pods.fish.before"
+    "${shell_env[@]}" "$good/install.sh" > result.log 2>&1
+    [[ $("${shell_env[@]}" "$shell_home_path/.local/bin/pods" --version) == "pods $upgrade" ]]
+    cmp -- "$shell_home_path/.bashrc.before" "$shell_home_path/.bashrc"
+    cmp -- "$shell_home_path/.zshrc.before" "$shell_home_path/.zshrc"
+    cmp -- "$shell_home_path/pods.fish.before" "$fish_file"
+    "${shell_env[@]}" "$uninstall" --purge > result.log 2>&1
+    printf 'export KEEP=1\n' | cmp -- - "$shell_home_path/.bashrc"
+    printf 'export KEEP=1\n' | cmp -- - "$shell_home_path/.zshrc"
+    [[ ! -e $fish_file && ! -e $shell_config/environment.d/60-pods-path.conf ]]
+)
 
 printf '%s\n' 'Testing that a third version removes only the version folder it superseded'
 third=$major.$((minor + 2)).0
@@ -223,7 +342,7 @@ grep -Fqx -- "$marker" "$HOME/.zshrc"
 printf 'export KEEP=1\n' | cmp -- - "$HOME/.bashrc"
 cmp -- /dev/null "$HOME/.zshrc"
 mv -- "$HOME/.zshrc" "$fixture/empty.zshrc"
-"$install" --binary "$fixture/pods-good" > result.log 2>&1
+env -u ZDOTDIR SHELL=/usr/bin/zsh "$install" --binary "$fixture/pods-good" > result.log 2>&1
 grep -Fqx -- "$marker" "$HOME/.zshrc"
 "$uninstall" > result.log 2>&1
 cmp -- /dev/null "$HOME/.zshrc"

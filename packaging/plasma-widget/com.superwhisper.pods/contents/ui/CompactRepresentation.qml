@@ -12,11 +12,13 @@ MouseArea {
     required property var applet
 
     readonly property bool vertical: Plasmoid.formFactor === PlasmaCore.Types.Vertical
-    // The system tray draws a heading for the applets it hosts, and gives each one a square.
+    // The system tray draws a heading for its applets and can give them rectangular slots.
     readonly property bool inTray: (Plasmoid.containmentDisplayHints & PlasmaCore.Types.ContainmentDrawsPlasmoidHeading) !== 0
     readonly property bool showPercent: !vertical && !inTray && compact.applet.battery.text !== ""
     readonly property bool dimmed: !compact.applet.daemonUp || !compact.applet.status.connected
-    readonly property int iconSize: vertical ? width : height
+    readonly property int iconSize: inTray
+        ? Kirigami.Units.iconSizes.roundedIconSize(Math.min(width, height))
+        : (vertical ? width : height)
     property int wheelDelta: 0
     property bool wasExpanded: false
 

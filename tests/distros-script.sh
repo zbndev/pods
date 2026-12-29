@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs the container script of distros.yml, as the job does, with stub package commands of its own.
+# Runs the packaging step of distros.yml with stub Docker and package commands.
 set -euo pipefail
 shopt -s inherit_errexit
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -25,6 +25,10 @@ close_line="          '"
 # apt-get exits 100 on any error of its own.
 apt_error=100
 pull_error=125
+fallback_error=126
+primary_image=public.ecr.aws/docker/library/fedora:latest
+fallback_image=docker.io/library/fedora:latest
+tumbleweed_image=registry.opensuse.org/opensuse/tumbleweed:latest
 strict_update='apt-get -o APT::Update::Error-Mode=any -o Acquire::Retries=3 -o Acquire::http::Timeout=15 update'
 install_prefix='apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 install '
 check_command='setpriv --reuid=10001 --regid=10001 --clear-groups bash /workspace/tests/packaging.sh --check-distro'
@@ -137,16 +141,20 @@ check_ubuntu_sources() {
     [[ $uri_count -eq 2 ]] || fail "expected 2 URIs lines set to $expected_uri in $path, got $uri_count"
 }
 
-# Runs the outer packaging step with stub docker and sleep; sets $status and $ran.
+# Runs the outer packaging step with stub docker and sleep; sets $status.
 run_step() {
-    local fail_count=$1
+    local image=$1 fail_count=$2 fallback_status=${3:-0}
     : > commands.log
     : > pull-count
     status=0
-    IMAGE=example.invalid/pods:test MANAGER=apt STUB_PULL_FAILS=$fail_count STUB_PULL_ERROR=$pull_error \
+    IMAGE=$image MANAGER=apt STUB_PULL_FAILS=$fail_count STUB_PULL_ERROR=$pull_error \
+        STUB_FALLBACK_IMAGE=$fallback_image STUB_FALLBACK_STATUS=$fallback_status \
         TEST_COMMANDS=$fixture/commands.log TEST_PULL_COUNT=$fixture/pull-count PATH="./stubs:$PATH" \
         bash -eu step.sh > step.log 2>&1 || status=$?
-    mapfile -t ran < commands.log
+}
+
+check_step_commands() {
+    printf '%s\n' "$@" | cmp -s -- - commands.log || fail 'the Docker and sleep calls did not match'
 }
 
 cd -- "$fixture"
@@ -206,17 +214,25 @@ STUB
 cat > stubs/docker <<'STUB'
 #!/usr/bin/env bash
 if [[ ${1:-} == pull ]]; then
+    printf 'docker pull %s\n' "$2" >> "$TEST_COMMANDS"
+    if [[ $2 == "$STUB_FALLBACK_IMAGE" ]]; then
+        if [[ $STUB_FALLBACK_STATUS -ne 0 ]]; then
+            printf 'docker: toomanyrequests: Rate exceeded\n' >&2
+        fi
+        exit "$STUB_FALLBACK_STATUS"
+    fi
     count=$(< "$TEST_PULL_COUNT")
     count=$(( ${count:-0} + 1 ))
     printf '%s\n' "$count" > "$TEST_PULL_COUNT"
-    printf 'docker pull %s\n' "${2:-}" >> "$TEST_COMMANDS"
     if (( count <= STUB_PULL_FAILS )); then
         printf 'docker: toomanyrequests: Rate exceeded\n' >&2
         exit "$STUB_PULL_ERROR"
     fi
     exit 0
 fi
-printf 'docker %s\n' "${1:-}" >> "$TEST_COMMANDS"
+[[ ${1:-} == run ]] || exit 2
+# The final four arguments are IMAGE bash -euc SCRIPT.
+printf 'docker run %s\n' "${@: -4:1}" >> "$TEST_COMMANDS"
 STUB
 cat > stubs/sleep <<'STUB'
 #!/usr/bin/env bash
@@ -311,21 +327,37 @@ run_script pacman 0 0 "$absent_sources"
 [[ ${#ran[@]} -eq 2 && ${ran[0]} == 'pacman -Syu '* ]] || fail "pacman ran as '${ran[0]:-}', not 'pacman -Syu ...'"
 [[ ${ran[1]} == "$check_command" ]] || fail "the packaging check ran as '${ran[1]}'"
 
-printf '%s\n' 'Testing an image pull that fails all three tries'
-run_step 3
+printf '%s\n' 'Testing an openSUSE image pull that fails all three tries'
+run_step "$tumbleweed_image" 3
 [[ $status -eq $pull_error ]] || fail "the step ended with $status, not the pull's $pull_error"
-[[ ${#ran[@]} -eq 5 ]] || fail "expected 3 pulls and 2 sleeps, got ${#ran[@]} commands"
-[[ ${ran[0]} == 'docker pull example.invalid/pods:test' && ${ran[1]} == 'sleep 5' && ${ran[2]} == 'docker pull example.invalid/pods:test' && ${ran[3]} == 'sleep 10' && ${ran[4]} == 'docker pull example.invalid/pods:test' ]] || fail 'the pull retry sequence did not match'
+check_step_commands "docker pull $tumbleweed_image" 'sleep 5' \
+    "docker pull $tumbleweed_image" 'sleep 10' "docker pull $tumbleweed_image"
 grep -Fq 'Rate exceeded' step.log || fail 'the registry error was not preserved'
 
-printf '%s\n' 'Testing an image pull that recovers on the third try'
-run_step 2
+printf '%s\n' 'Testing an openSUSE image pull that recovers on the third try'
+run_step "$tumbleweed_image" 2
 [[ $status -eq 0 ]] || fail "the step ended with $status after a recovered pull"
-[[ ${#ran[@]} -eq 6 && ${ran[5]} == 'docker run' ]] || fail 'the step did not run the container after recovering'
+check_step_commands "docker pull $tumbleweed_image" 'sleep 5' \
+    "docker pull $tumbleweed_image" 'sleep 10' "docker pull $tumbleweed_image" "docker run $tumbleweed_image"
 
-printf '%s\n' 'Testing an image pull that succeeds on the first try'
-run_step 0
+printf '%s\n' 'Testing a refused primary pull that succeeds at the fallback registry'
+run_step "$primary_image" 3
+[[ $status -eq 0 ]] || fail "the step ended with $status after registry failover"
+check_step_commands "docker pull $primary_image" "docker pull $fallback_image" "docker run $fallback_image"
+grep -Fxq "Pulled $fallback_image" step.log || fail 'the fallback registry success was not logged'
+
+printf '%s\n' 'Testing an image pull that both registries refuse'
+run_step "$primary_image" 3 "$fallback_error"
+[[ $status -eq $fallback_error ]] || fail "the step ended with $status, not the last pull's $fallback_error"
+check_step_commands "docker pull $primary_image" "docker pull $fallback_image" 'sleep 5' \
+    "docker pull $primary_image" "docker pull $fallback_image" 'sleep 10' \
+    "docker pull $primary_image" "docker pull $fallback_image"
+grep -Fq 'Rate exceeded' step.log || fail 'the registry error was not preserved'
+
+printf '%s\n' 'Testing an image pull that succeeds at the primary registry'
+run_step "$primary_image" 0
 [[ $status -eq 0 ]] || fail "the step ended with $status"
-[[ ${#ran[@]} -eq 2 && ${ran[0]} == 'docker pull example.invalid/pods:test' && ${ran[1]} == 'docker run' ]] || fail 'an immediate pull did not proceed straight to docker run'
+check_step_commands "docker pull $primary_image" "docker run $primary_image"
+grep -Fxq "Pulled $primary_image" step.log || fail 'the primary registry success was not logged'
 
 printf '%s\n' 'Distro script tests passed'

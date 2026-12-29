@@ -10,5 +10,9 @@
       <min>1</min>
       <max>60</max>
     </entry>
+    <entry name="hideWhenDisconnected" type="Bool">
+      <label>Hide the widget while AirPods are not connected</label>
+      <default>false</default>
+    </entry>
   </group>
 </kcfg>

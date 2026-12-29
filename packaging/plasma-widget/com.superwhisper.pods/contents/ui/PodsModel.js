@@ -15,6 +15,7 @@ var STATUS_COMMAND = PODS_PREFIX + " status"
 var STATUS_ACTIVE = "active"
 var STATUS_PASSIVE = "passive"
 var STATUS_ATTENTION = "attention"
+var STATUS_HIDDEN = "hidden"
 
 // Sample input: exit 0 with the status line on stdout, or exit 69 with "pods is not running" on stderr.
 function readStatus(core, exitCode, stdout) {
@@ -131,8 +132,9 @@ function toolTipSubText(errorText, subtitle, batteryText) {
 }
 
 // Passive lets the system tray fold the widget away while there is nothing to show.
-function plasmoidStatus(core, daemonUp, status) {
+function plasmoidStatus(core, daemonUp, status, hideWhenDisconnected) {
   if (!daemonUp || !status.ok) return STATUS_ACTIVE
+  if (hideWhenDisconnected && !status.connected) return STATUS_HIDDEN
   if (!status.connected && !hasBattery(core, status)) return STATUS_PASSIVE
   if (panelBattery(core, status).low) return STATUS_ATTENTION
   return STATUS_ACTIVE

@@ -79,19 +79,28 @@ jobs:
         run: |
           pull_tries=3
           pull_backoff_seconds=5
-          # Registry rate limits fail individual pulls; retry before running the container.
+          images=("$IMAGE")
+          case "$IMAGE" in
+            public.ecr.aws/docker/library/*)
+              images+=("docker.io/library/${IMAGE#public.ecr.aws/docker/library/}")
+              ;;
+          esac
+          # Try both sources before backing off when a registry rate-limits pulls.
           for ((attempt = 1; attempt <= pull_tries; attempt++)); do
-            pull_status=0
-            docker pull "$IMAGE" || pull_status=$?
-            if [ "$pull_status" -eq 0 ]; then
-              break
-            fi
+            for image in "${images[@]}"; do
+              if docker pull "$image"; then
+                printf 'Pulled %s\n' "$image"
+                break 2
+              else
+                pull_status=$?
+              fi
+            done
             if [ "$attempt" -eq "$pull_tries" ]; then
               exit "$pull_status"
             fi
             sleep "$((attempt * pull_backoff_seconds))"
           done
-          docker run --rm -v "$PWD:/workspace:ro" -w /workspace -e MANAGER "$IMAGE" bash -euc '
+          docker run --rm -v "$PWD:/workspace:ro" -w /workspace -e MANAGER "$image" bash -euc '
             case "$MANAGER" in
               pacman) pacman -Syu --noconfirm --needed curl tar zstd coreutils diffutils findutils python util-linux pipewire pipewire-pulse bluez ;;
               apt)

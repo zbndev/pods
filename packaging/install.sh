@@ -510,11 +510,20 @@ done
 write_path_file "$config_home/environment.d/60-pods-path.conf" "$path_env" ||
     printf 'pods: could not write environment.d PATH file\n' >&2
 if [[ -z ${INVOCATION_ID:-} ]]; then
+    # Only the login shell's rc is created, even with the folder on PATH, as the next terminal may lack it.
+    new_rc=
+    # Sample input: SHELL=/usr/bin/zsh and ZDOTDIR unset.
+    login_shell=${SHELL:-}
+    case ${login_shell##*/} in
+        bash) new_rc="$HOME/.bashrc" ;;
+        zsh) if [[ ${ZDOTDIR-$HOME} -ef $HOME ]]; then new_rc="$HOME/.zshrc"; fi ;;
+    esac
     for rc in "$HOME/.bashrc" "$HOME/.zshrc"; do
         if [[ -e $rc && ! -f $rc ]]; then
             printf 'pods: could not update %s\n' "$rc" >&2
             continue
         fi
+        if [[ ! -e $rc && $rc != "$new_rc" ]]; then continue; fi
         if grep -Fqx -- "$path_open" "$rc" 2>/dev/null; then continue; fi
         # Add only a missing line terminator, so uninstall never has to guess who owns a blank line.
         separator=
@@ -528,8 +537,10 @@ if [[ -z ${INVOCATION_ID:-} ]]; then
         printf '%s%s\n%s\n%s\n' "$separator" "$path_open" "$path_export" "$path_close" >> "$rc" ||
             printf 'pods: could not update %s\n' "$rc" >&2
     done
-    write_path_file "$config_home/fish/conf.d/pods.fish" "$path_fish" ||
-        printf 'pods: could not write fish PATH file\n' >&2
+    if command -v fish >/dev/null || [[ -d $config_home/fish ]]; then
+        write_path_file "$config_home/fish/conf.d/pods.fish" "$path_fish" ||
+            printf 'pods: could not write fish PATH file\n' >&2
+    fi
 fi
 
 # Sample input: v b true for Powered, then v as 1 "or_patterns".
@@ -541,7 +552,7 @@ elif ! monitor=$(busctl --system --timeout=2 --auto-start=no call org.bluez /org
     [[ $monitor != *or_patterns* ]]; then
     printf 'BlueZ experimental monitoring is off. Enable it for case, lid and ear state while AirPods are away.\n'
 fi
-printf 'Installed Pods %s. Reopen your shell for the PATH update.\n' "$version"
+printf 'Installed Pods %s. Reopen your shell. If it does not find pods, add ~/.local/bin to your PATH.\n' "$version"
 if command -v omarchy >/dev/null; then
     printf 'This copy does not update itself. Once Omarchy lists the pods package, run omarchy pkg add pods or rerun the unpinned web installer. The package stays current with omarchy update.\n'
 fi

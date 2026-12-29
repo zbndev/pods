@@ -195,6 +195,18 @@ Deno.test("plasmoid status hides, warns and stays visible when down", () => {
   assertEq(Plasma.plasmoidStatus(Core, true, fine), "active", "fine")
 })
 
+Deno.test("hide when disconnected hides only a readable, disconnected status", () => {
+  const nothing = Core.parseStatus('{"schema_version":1,"connected":false}')
+  assertEq(Plasma.plasmoidStatus(Core, true, nothing, true), "hidden", "nothing nearby")
+  const away = Core.parseStatus(statusLine({ connected: false }))
+  assertEq(Plasma.plasmoidStatus(Core, true, away, true), "hidden", "advertising")
+  assertEq(Plasma.plasmoidStatus(Core, true, away, false), "attention", "setting off")
+  assertEq(Plasma.plasmoidStatus(Core, false, Core.defaultStatus(), true), "active", "down stays visible")
+  assertEq(Plasma.plasmoidStatus(Core, true, Core.parseStatus("{"), true), "active", "bad line stays visible")
+  const fine = Core.parseStatus(statusLine({ right: { available: true, level: 80 } }))
+  assertEq(Plasma.plasmoidStatus(Core, true, fine, true), "active", "connected")
+})
+
 Deno.test("commands are built only from validated Model.js words", () => {
   const prefix = 'PATH="$HOME/.local/bin:$PATH" pods'
   assertEq(Plasma.STATUS_COMMAND, prefix + " status", "status")

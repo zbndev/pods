@@ -37,6 +37,7 @@ mod tests {
     use super::support::rig::{
         DIAL_WAIT, REAL_TIME_SLACK, Rig, SIGNAL_SLACK, connected, test_address,
     };
+    use super::support::sleep::WATCHING;
     use super::support::{HANG_LIMIT, Session, pause, wait_for, wait_within};
 
     /// `test_address(1)` as BlueZ writes it.
@@ -527,6 +528,29 @@ mod tests {
         assert!(
             after >= SYSTEM_BUS_RETRY,
             "the dial came {after:?} after the start, before the retry of {SYSTEM_BUS_RETRY:?}"
+        );
+        rig.finish();
+    }
+
+    #[test]
+    fn a_bluez_signal_with_an_unknown_header_field_keeps_the_system_bus() {
+        let mut rig = Rig::new();
+        let device = rig.add_pods(Profile::default());
+        rig.relay_system_bus();
+        rig.start();
+        rig.wait_disconnect_answers("not_connected");
+        // The sleep watcher's own connection is quiet from here, so the next message goes to the BlueZ watcher.
+        rig.wait_logged(WATCHING);
+        let sweeps = rig.bluez().sweeps().len();
+        rig.system_relay().add_unknown_field();
+        rig.link_up(&device);
+        rig.system_relay().wait_unknown_field_written();
+        up(&rig);
+        // A new connection starts with a sweep, so none means the daemon read the signal and kept its connection.
+        assert_eq!(
+            rig.bluez().sweeps().len(),
+            sweeps,
+            "the system bus was dialled again"
         );
         rig.finish();
     }

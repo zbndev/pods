@@ -223,6 +223,13 @@ impl Doap {
         self.shared.doap(|doap| doap.run.is_some())
     }
 
+    /// Whether the current stream queued a single-frame notification after its opening.
+    #[must_use]
+    pub fn live_single_queued(&self) -> bool {
+        self.shared
+            .doap(|doap| doap.run.as_ref().is_some_and(|run| run.live_single_queued))
+    }
+
     /// Whether a START heard while starts are held still waits for `release_start`.
     #[must_use]
     pub fn start_held(&self) -> bool {
@@ -302,6 +309,7 @@ struct Run {
     line: usize,
     /// Whether the score and the burst have gone out.
     announced: bool,
+    live_single_queued: bool,
     /// The counter of the next audio notification.
     packet: u8,
     /// The place of the next frame to send.
@@ -486,7 +494,9 @@ impl Machine {
             let (_, per_notification) = self.burst;
             let per_notification = usize::try_from(per_notification.max(1)).unwrap_or(usize::MAX);
             for frames in self.opening(run.next).chunks(per_notification) {
-                due.extend(self.audio(&handles, &mut run, frames, now));
+                if let Some((notification, _)) = self.audio(&handles, &mut run, frames, now) {
+                    due.push(notification);
+                }
             }
         }
         if self.held_back(&run, now).is_zero() {
@@ -495,7 +505,12 @@ impl Machine {
             for frames in fresh.chunks_exact(per_notification) {
                 self.stall = None;
                 run.next = run.next.saturating_add(self.live_per_notification);
-                due.extend(self.audio(&handles, &mut run, frames, now));
+                if let Some((notification, sent_frames)) =
+                    self.audio(&handles, &mut run, frames, now)
+                {
+                    run.live_single_queued |= sent_frames == 1;
+                    due.push(notification);
+                }
             }
         }
         self.run = Some(run);
@@ -546,6 +561,7 @@ impl Machine {
         self.run = Some(Run {
             line,
             announced: false,
+            live_single_queued: false,
             packet: 0,
             next: self.mic.as_ref().map_or(0, |mic| mic.heard),
             last: None,
@@ -660,14 +676,14 @@ impl Machine {
         }
     }
 
-    /// One audio notification of `frames` on the channel of `run`, less the frames a test loses; none when it loses them all or the host did not ask for audio.
+    /// An audio notification and its frame count after losses, if any frames remain and the host subscribed.
     fn audio(
         &mut self,
         handles: &Handles,
         run: &mut Run,
         frames: &[Heard],
         now: Instant,
-    ) -> Option<Vec<u8>> {
+    ) -> Option<(Vec<u8>, usize)> {
         let mut sent = Vec::new();
         for heard in frames {
             if self.lost > 0 {
@@ -684,6 +700,7 @@ impl Machine {
         if sent.is_empty() {
             return None;
         }
+        let sent_frames = sent.len();
         let sent: Vec<(u16, &[u8])> = sent
             .iter()
             .map(|(counter, frame)| (*counter, frame.as_slice()))
@@ -696,7 +713,7 @@ impl Machine {
             let gap = now.saturating_duration_since(last);
             self.largest_gap = self.largest_gap.max(Some(gap));
         }
-        Some(sent)
+        Some((sent, sent_frames))
     }
 
     /// `pdu` for channel `line`, or nothing while the host has not written `descriptor` there.

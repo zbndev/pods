@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.0.12] - 2026-12-24
+
+- Add an opt-in "Hide when AirPods are not connected" setting (off by
+  default) to the KDE Plasma 6 widget while keeping it visible when the
+  daemon is down or unreadable, defer `Plasmoid.status` sync via
+  `Qt.callLater` so Escape and icon-click popup closes do not lose to
+  Plasma's saved status overwrite, and document panel edit mode and
+  System Tray Entries recovery in `README.md` (#137, by @kevcops).
+
+### Thanks
+
+Thanks to @kevcops for adding the KDE Plasma hide-when-disconnected
+option and diagnosing the popup `Plasmoid.status` binding bug (#137).
+
 ## [1.0.11] - 2026-12-23
 
 - Expose `IconThemePath` on the `org.kde.StatusNotifierItem` D-Bus

@@ -386,7 +386,7 @@ env LC_ALL=C.UTF-8 PATH="$handover/pacman:$PATH" PODS_TEST_INSTALLED=0 PODS_TEST
 printf '%s\n' 'Testing a home folder whose path holds a space'
 spaced="$fixture/home with space"
 mkdir -p -- "$spaced"
-spaced_env=(env HOME="$spaced" XDG_CONFIG_HOME="$spaced/config" XDG_DATA_HOME="$spaced/data" XDG_STATE_HOME="$spaced/state" PODS_SKIP_SERVICE=1)
+spaced_env=(env HOME="$spaced" XDG_CONFIG_HOME="$spaced/config" XDG_DATA_HOME="$spaced/data" XDG_STATE_HOME="$spaced/state" PODS_SKIP_SERVICE=1 SHELL=/bin/bash)
 "${spaced_env[@]}" "$install" --binary "$fixture/pods-good" > result.log 2>&1
 [[ $(readlink -- "$spaced/.local/bin/pods") == "$spaced/data/pods/app/current/bin/pods" ]]
 [[ $("$spaced/.local/bin/pods" --version) == "pods $version" ]]

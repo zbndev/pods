@@ -294,6 +294,41 @@ fn a_frame_is_due_every_20_ms_from_the_mode_and_never_before() {
 }
 
 #[test]
+fn live_single_queued_counts_only_frames_in_emitted_live_notifications() {
+    for (batch, lost, live, single) in [
+        (1, 0, vec![tone(1, 5..6)], true),
+        (2, 0, vec![tone(1, 5..7)], false),
+        (1, 1, vec![], false),
+        (2, 1, vec![tone(1, 6..7)], true),
+    ] {
+        let doap = crate::Pods::new(crate::Profile::default()).doap();
+        let (machine, since) = armed();
+        doap.shared.doap(|state| *state = machine);
+        doap.burst(1, 1);
+        if batch == 2 {
+            doap.pair_notifications();
+        }
+        assert!(!doap.live_single_queued());
+
+        let opened = since + ms(100);
+        let opening = doap.shared.doap(|machine| start(machine, opened));
+        assert_eq!(opening, [sample::score(&TABLE), tone(0, 4..5)]);
+        assert!(!doap.live_single_queued());
+
+        doap.lose(lost);
+        let sent = doap
+            .shared
+            .doap(|machine| machine.due(ATT, opened + FRAME * batch));
+        assert_eq!(sent, live);
+        assert_eq!(
+            doap.live_single_queued(),
+            single,
+            "batch {batch}, lost {lost}"
+        );
+    }
+}
+
+#[test]
 fn the_starts_refused_are_counted_down_then_one_is_answered() {
     let (mut machine, since) = armed();
     let settled = since + MODE_SETTLE;

@@ -7,8 +7,11 @@ use std::time::Duration;
 use pods_fake::Profile;
 use pods_samples::{CASE, LEFT, RIGHT, host, metadata};
 use rustix::process::Pid;
+use tokio::runtime::Builder as Runtime;
 
-use crate::support::uplink::rig_with;
+use crate::support::bus::owned_connection;
+use crate::support::rig::Rig;
+use crate::support::uplink::keep_off;
 use crate::support::{HANG_LIMIT, pause, wait_for};
 
 /// Reports sent, each the same as the profile's own, so none changes the state.
@@ -42,6 +45,16 @@ fn sleeps(pid: Pid) -> BTreeMap<String, u64> {
     sleeps
 }
 
+/// Whether every thread of `pid` sleeps with nothing in hand: one with work left shows `R`, or `D` while it waits on the disk, in its `/proc/<pid>/task/<thread>/status`; sample input line `State:\tS (sleeping)`.
+fn all_asleep(pid: Pid) -> bool {
+    fs::read_dir(format!("/proc/{}/task", pid.as_raw_nonzero()))
+        .unwrap()
+        .all(|task| {
+            fs::read_to_string(task.unwrap().path().join("status"))
+                .is_ok_and(|status| status.lines().any(|line| line.starts_with("State:\tS")))
+        })
+}
+
 /// The name of thread `thread` of `pid`, from its `/proc/<pid>/task/<thread>/comm`, or `None` once it has ended; sample input `tokio-rt-worker\n`.
 fn name(pid: Pid, thread: &str) -> Option<String> {
     let comm = format!("/proc/{}/task/{thread}/comm", pid.as_raw_nonzero());
@@ -51,7 +64,14 @@ fn name(pid: Pid, thread: &str) -> Option<String> {
 
 #[test]
 fn a_report_that_changes_nothing_wakes_only_the_first_thread() {
-    let (mut rig, device) = rig_with("off", &[], Profile::default());
+    let mut rig = Rig::new();
+    keep_off(rig.session());
+    let device = rig.add_pods(Profile::default());
+    // `1` keeps the tray on without asking GNOME Shell, whose late reply would start the icon lookup after the daemon settled.
+    rig.prepare(|command| {
+        command.env("PODS_TRAY", "1");
+    });
+    rig.start();
     rig.link_up(&device);
     rig.wait_filled();
     let request = host::request_proximity_keys();
@@ -61,14 +81,27 @@ fn a_report_that_changes_nothing_wakes_only_the_first_thread() {
         .wait_heard(&request, 1, HANG_LIMIT)
         .unwrap()
         .len();
+    // The tray starts once the daemon owns its bus name, and looks for its icons on the blocking pool.
+    let runtime = Runtime::new_current_thread().enable_all().build().unwrap();
+    let address = rig.session_bus().to_owned();
+    drop(runtime.block_on(owned_connection(&address, rig.daemon())));
+    let state_file = rig.session().state_file();
+    let case_file = rig.session().case_file();
+    // The socket can show the link before the blocking pool writes its startup snapshots.
+    wait_for("the linked status and first case reading on disk", || {
+        let written = fs::read_to_string(&state_file).ok()?;
+        (case_file.is_file() && written == rig.session().status()).then_some(())
+    });
     let pid = rig.daemon().pid();
     // Linux gives a process's first thread the process's own id.
     let first = pid.as_raw_nonzero().to_string();
     let mut last = sleeps(pid);
     let settled = wait_for("the daemon to settle after the link came up", || {
         pause(QUIET);
+        // Before the counts, so a thread that finishes its work in between shows in them.
+        let asleep = all_asleep(pid);
         let now = sleeps(pid);
-        let quiet = now == last;
+        let quiet = asleep && now == last;
         last = now;
         quiet.then(|| last.clone())
     });

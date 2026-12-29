@@ -35,8 +35,10 @@ PlasmoidItem {
     readonly property int errorLifetimeMs: 5000
 
     Plasmoid.icon: PodsModel.iconName(Model, status)
-    Plasmoid.status: {
-        const name = PodsModel.plasmoidStatus(Model, daemonUp, status)
+    readonly property int panelStatus: {
+        const name = PodsModel.plasmoidStatus(Model, daemonUp, status,
+            Plasmoid.configuration.hideWhenDisconnected)
+        if (name === PodsModel.STATUS_HIDDEN) return PlasmaCore.Types.HiddenStatus
         if (name === PodsModel.STATUS_PASSIVE) return PlasmaCore.Types.PassiveStatus
         if (name === PodsModel.STATUS_ATTENTION) return PlasmaCore.Types.NeedsAttentionStatus
         return PlasmaCore.Types.ActiveStatus
@@ -52,7 +54,17 @@ PlasmoidItem {
     compactRepresentation: CompactRepresentation { applet: root }
     fullRepresentation: FullRepresentation { applet: root }
 
-    onExpandedChanged: if (expanded) refresh()
+    Component.onCompleted: syncStatus()
+    onPanelStatusChanged: Qt.callLater(syncStatus)
+    onExpandedChanged: {
+        if (expanded) refresh()
+        else Qt.callLater(syncStatus)
+    }
+
+    // Plasma restores its own saved status as the popup closes, so this one is written after it.
+    function syncStatus() {
+        if (!root.expanded) Plasmoid.status = root.panelStatus
+    }
 
     function refresh() {
         runner.connectSource(PodsModel.STATUS_COMMAND)

@@ -6,6 +6,8 @@ import org.kde.kcmutils as KCM
 KCM.SimpleKCM {
     property alias cfg_pollSeconds: pollSeconds.value
     property int cfg_pollSecondsDefault: 5
+    property alias cfg_hideWhenDisconnected: hideWhenDisconnected.checked
+    property bool cfg_hideWhenDisconnectedDefault: false
 
     Kirigami.FormLayout {
         QQC2.SpinBox {
@@ -15,6 +17,11 @@ KCM.SimpleKCM {
             to: 60
             textFromValue: (value) => value === 1 ? "1 second" : value + " seconds"
             valueFromText: (text) => parseInt(text, 10)
+        }
+
+        QQC2.CheckBox {
+            id: hideWhenDisconnected
+            text: "Hide when AirPods are not connected"
         }
     }
 }

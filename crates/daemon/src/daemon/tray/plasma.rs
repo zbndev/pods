@@ -1,13 +1,17 @@
 //! Whether a Plasma panel or the Plasma system tray holds the Pods widget.
 
+use std::collections::HashSet;
 use std::env;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
+use rustix::fs::{Mode, OFlags, open};
+
 use super::xdg_home;
 
 const PLUGIN: &str = "com.superwhisper.pods";
+const SYSTEM_TRAY: &str = "org.kde.plasma.systemtray";
 /// Where plasmashell keeps every containment and applet of the desktop shell.
 const APPLETS_FILE: &str = "plasma-org.kde.plasma.desktop-appletsrc";
 /// Bounds memory when reading the Plasma desktop layout file.
@@ -29,44 +33,62 @@ pub(super) async fn widget_placed() -> bool {
 }
 
 fn read_bounded(path: &Path) -> Option<String> {
-    let file = File::open(path).ok()?;
+    let descriptor = open(
+        path,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
+        Mode::empty(),
+    )
+    .ok()?;
+    let file = File::from(descriptor);
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
     let mut text = String::new();
-    file.take(MAX_APPLETS_FILE_BYTES)
+    file.take(MAX_APPLETS_FILE_BYTES + 1)
         .read_to_string(&mut text)
         .ok()?;
-    Some(text)
+    (u64::try_from(text.len()).ok()? <= MAX_APPLETS_FILE_BYTES).then_some(text)
 }
 
 // Sample input: "[Containments][8][Applets][42]\nimmutability=1\nplugin=com.superwhisper.pods\n".
 fn holds_widget(text: &str) -> bool {
-    let mut in_applet = false;
-    for line in text.lines().map(str::trim) {
+    let tray_groups: HashSet<_> = plugin_groups(text)
+        .filter(|(group, plugin)| *plugin == SYSTEM_TRAY && is_applet_group(group))
+        .map(|(group, _)| group)
+        .collect();
+    plugin_groups(text)
+        .filter(|(_, plugin)| *plugin == PLUGIN)
+        .any(|(group, _)| {
+            is_applet_group(group)
+                || applet_parent(group).is_some_and(|parent| tray_groups.contains(parent))
+        })
+}
+
+// Sample input: "[Containments][2][Applets][7]\nplugin=org.kde.plasma.systemtray\n".
+fn plugin_groups(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    let mut group = "";
+    text.lines().map(str::trim).filter_map(move |line| {
         if line.starts_with('[') {
-            in_applet = is_applet_group(line);
-        } else if in_applet
-            && let Some((key, value)) = line.split_once('=')
-            && key.trim() == "plugin"
-            && value.trim() == PLUGIN
-        {
-            return true;
+            group = line;
+            return None;
         }
-    }
-    false
+        let (key, value) = line.split_once('=')?;
+        (key.trim() == "plugin").then_some((group, value.trim()))
+    })
+}
+
+// Sample input: `[Containments][2][Applets][7][Applets][18]`, a Plasma 6.4+ tray child.
+fn applet_parent(header: &str) -> Option<&str> {
+    let (parent, applet) = header.rsplit_once("[Applets][")?;
+    numeric(applet.strip_suffix(']')?).then_some(parent)
 }
 
 // Sample input: `[Containments][8][Applets][42]`, but not its `[Configuration]` subgroup.
 fn is_applet_group(header: &str) -> bool {
-    let Some(inner) = header
-        .strip_prefix('[')
-        .and_then(|rest| rest.strip_suffix(']'))
-    else {
-        return false;
-    };
-    let parts: Vec<&str> = inner.split("][").collect();
-    matches!(
-        parts.as_slice(),
-        ["Containments", containment, "Applets", applet] if numeric(containment) && numeric(applet)
-    )
+    applet_parent(header)
+        .and_then(|parent| parent.strip_prefix("[Containments]["))
+        .and_then(|id| id.strip_suffix(']'))
+        .is_some_and(numeric)
 }
 
 fn numeric(id: &str) -> bool {
@@ -76,6 +98,28 @@ fn numeric(id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::holds_widget;
+
+    // Excerpt from Fedora 45 / Plasma 6.8.4 after enabling Pods in the System Tray.
+    const PLASMA_6_TRAY: &str = "\
+[Containments][2][Applets][7]
+activityId=
+formfactor=0
+immutability=1
+lastScreen=0
+location=0
+plugin=org.kde.plasma.systemtray
+popupHeight=432
+popupWidth=432
+wallpaperplugin=org.kde.image
+
+[Containments][2][Applets][7][Applets][18]
+immutability=1
+plugin=com.superwhisper.pods
+
+[Containments][2][Applets][7][Applets][9]
+immutability=1
+plugin=org.kde.plasma.notifications
+";
 
     #[test]
     fn panel_applet_counts() {
@@ -89,6 +133,62 @@ mod tests {
         let text = "[Containments][8]\nplugin=org.kde.plasma.private.systemtray\n\n\
             [Containments][8][Applets][42]\nplugin = com.superwhisper.pods\n";
         assert!(holds_widget(text));
+    }
+
+    #[test]
+    fn plasma_6_nested_tray_applet_counts() {
+        assert!(holds_widget(PLASMA_6_TRAY));
+    }
+
+    #[test]
+    fn disabled_or_unplaced_tray_applet_does_not_count() {
+        let disabled = PLASMA_6_TRAY.replace(
+            "[Containments][2][Applets][7][Applets][18]\nimmutability=1\nplugin=com.superwhisper.pods\n\n",
+            "",
+        );
+        assert!(!holds_widget(&disabled));
+        let preferences_only = format!(
+            "{disabled}\n[Containments][2][Applets][7][General]\nknownItems=com.superwhisper.pods\nshownItems=com.superwhisper.pods\n"
+        );
+        assert!(!holds_widget(&preferences_only));
+    }
+
+    #[test]
+    fn unrelated_or_partial_nested_groups_do_not_count() {
+        for (old, new) in [
+            (
+                "plugin=org.kde.plasma.systemtray",
+                "plugin=org.kde.plasma.folder",
+            ),
+            ("plugin=org.kde.plasma.systemtray", ""),
+            ("[7][Applets][18]", "[8][Applets][18]"),
+            ("[7][Applets][18]", "[7][Applets][18][Configuration]"),
+            ("[7][Applets][18]", "[7][Applets][18"),
+            ("[7][Applets][18]", "[7][Applets][x]"),
+            ("plugin=com.superwhisper.pods", "plugin=com.superwhisper"),
+        ] {
+            assert!(!holds_widget(&PLASMA_6_TRAY.replace(old, new)), "{new:?}");
+        }
+    }
+
+    #[test]
+    fn unreadable_layout_does_not_count() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(super::APPLETS_FILE);
+        assert!(super::read_bounded(&path).is_none());
+        assert!(super::read_bounded(dir.path()).is_none());
+        let pipe = dir.path().join("pipe");
+        rustix::fs::mkfifoat(rustix::fs::CWD, &pipe, super::Mode::RUSR).unwrap();
+        assert!(super::read_bounded(&pipe).is_none());
+        std::fs::write(&path, [0xff]).unwrap();
+        assert!(super::read_bounded(&path).is_none());
+        if !rustix::process::geteuid().is_root() {
+            std::fs::write(&path, PLASMA_6_TRAY).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+            assert!(super::read_bounded(&path).is_none());
+        }
     }
 
     #[test]
@@ -117,17 +217,15 @@ mod tests {
     }
 
     #[test]
-    fn oversized_settings_read_is_capped() {
+    fn only_a_layout_over_the_cap_is_rejected() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(super::APPLETS_FILE);
-        let pad = "a".repeat(usize::try_from(super::MAX_APPLETS_FILE_BYTES).unwrap() + 128);
-        let body = format!("{pad}\n[Containments][1][Applets][9]\nplugin=com.superwhisper.pods\n");
+        let cap = usize::try_from(super::MAX_APPLETS_FILE_BYTES).unwrap();
+        let mut body = format!("{PLASMA_6_TRAY}{}", " ".repeat(cap - PLASMA_6_TRAY.len()));
+        std::fs::write(&path, &body).unwrap();
+        assert_eq!(super::read_bounded(&path).as_ref(), Some(&body));
+        body.push(' ');
         std::fs::write(&path, body).unwrap();
-        let text = super::read_bounded(&path).unwrap();
-        assert_eq!(
-            u64::try_from(text.len()).unwrap(),
-            super::MAX_APPLETS_FILE_BYTES
-        );
-        assert!(!holds_widget(&text));
+        assert!(super::read_bounded(&path).is_none());
     }
 }

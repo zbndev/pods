@@ -40,6 +40,9 @@ mod tests {
         let runtime = Runtime::new_current_thread().enable_all().build().unwrap();
         let address = rig.session_bus().to_owned();
         let (_watcher, mut requests) = runtime.block_on(watcher(&address));
+        rig.prepare(|command| {
+            command.env("PODS_TRAY", "1");
+        });
         rig.start();
         let bus = runtime.block_on(owned_connection(&address, rig.daemon()));
         runtime.block_on(async {
